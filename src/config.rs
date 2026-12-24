@@ -50,6 +50,16 @@ impl Default for Config {
     }
 }
 
+/// The passage settings as the index records them. A change of either one makes `sync`
+/// split the folder again, so `status` compares this text with the index.
+#[must_use]
+pub fn chunking_text(config: &Config) -> String {
+    format!(
+        "max_passage_chars={};overlap_chars={}",
+        config.max_passage_chars, config.overlap_chars
+    )
+}
+
 /// Nearest ancestor of `start` (itself included) that holds a `basalt.toml`.
 #[must_use]
 pub fn find_root(start: &Path) -> Option<PathBuf> {

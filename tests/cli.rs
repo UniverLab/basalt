@@ -191,3 +191,27 @@ fn hybrid_query_refuses_an_index_built_with_another_model() {
     );
     assert!(stdout(&output).is_empty(), "stdout: {}", stdout(&output));
 }
+
+#[test]
+fn status_outside_a_collection_exits_one() {
+    let dir = TempDir::new().expect("temp dir");
+    let output = run(dir.path(), &["status"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("basalt-rag"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn status_json_has_version_one_and_the_same_verdict_as_the_text() {
+    let dir = TempDir::new().expect("temp dir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    let output = run(dir.path(), &["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let json: Value = serde_json::from_str(&stdout(&output)).expect("status prints JSON");
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["verdict"], "out_of_date");
+    assert_eq!(json["problems"][0]["fix"], "basalt-rag sync");
+}

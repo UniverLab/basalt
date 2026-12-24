@@ -83,7 +83,7 @@ fn model_is_current(root: &Path) -> Result<bool> {
     Ok(stored.as_deref().is_none_or(|stored| stored == configured))
 }
 
-fn count_pending(candidates: &[Candidate], stored: &[FileRecord]) -> usize {
+pub(crate) fn count_pending(candidates: &[Candidate], stored: &[FileRecord]) -> usize {
     let rows: HashMap<&str, &FileRecord> =
         stored.iter().map(|row| (row.path.as_str(), row)).collect();
     let present: HashSet<&str> = candidates.iter().map(|c| c.rel.as_str()).collect();

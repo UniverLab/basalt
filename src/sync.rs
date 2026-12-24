@@ -108,8 +108,11 @@ fn sync_locked_with(
     let (candidates, mut skipped) = scan::scan(root, &config);
     let mut index = Index::open_for_sync(root)?;
     let model = embedder.model_id().to_owned();
-    // A different model means every vector is stale, so every file is read again.
-    let rebuild = index.stored_model()?.as_deref() != Some(model.as_str());
+    let chunking = config::chunking_text(&config);
+    // A different model means every vector is stale, and other passage settings mean every
+    // passage is cut differently; either way every file is read again.
+    let rebuild = index.stored_model()?.as_deref() != Some(model.as_str())
+        || index.chunking()?.as_deref() != Some(chunking.as_str());
     let stored: HashMap<String, FileRecord> = index
         .file_rows()?
         .into_iter()
@@ -118,7 +121,7 @@ fn sync_locked_with(
     let plan = decide(&candidates, &stored, rebuild, &mut skipped, runner);
     let passages = chunk_changed(&plan.changed, &config)?;
     let embedded = embed_missing(&mut index, embedder, &passages, &model, progress)?;
-    let commit = plan.commit(passages, &model);
+    let commit = plan.commit(passages, &model, &chunking);
     index.commit(&commit)?;
     Ok(SyncReport {
         files_read: plan.indexed,
@@ -145,7 +148,7 @@ struct Plan {
 }
 
 impl Plan {
-    fn commit(&self, passages: Vec<(Entry, String)>, model: &str) -> Commit {
+    fn commit(&self, passages: Vec<(Entry, String)>, model: &str, chunking: &str) -> Commit {
         let drop_files = self
             .removed
             .iter()
@@ -163,6 +166,7 @@ impl Plan {
             passages,
             files,
             model: model.to_owned(),
+            chunking: chunking.to_owned(),
         }
     }
 }

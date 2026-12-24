@@ -125,6 +125,37 @@ Errors under `--json` are printed the same way on stdout, with `"error": {"code"
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
+## Status
+
+When search does not give what you expect, `status` explains why:
+
+```sh
+basalt-rag status
+basalt-rag status --json
+```
+
+The first line says whether the collection is `ready`, `out of date` or `broken`. A healthy collection fits on that line and a few more: the counts, the model and whether it is downloaded, the size of the index and of the shared models, and the time of the last sync (`never` before the first one). When something is wrong, the lines below it list each problem, with the command that fixes it on the line after:
+
+```
+out of date: 2 files changed, added or removed since the last sync.
+files: 12, passages: 340, pending: 2
+...
+- 2 files changed, added or removed since the last sync
+  fix: basalt-rag sync
+```
+
+What `status` looks for:
+
+- A changed or new file, or a deleted one: `out of date`, fixed by `sync`.
+- An index made with another model, or with other `max_passage_chars` or `overlap_chars` than `basalt.toml` asks for: `out of date`, fixed by `sync`.
+- An index made by an older version of Basalt: `out of date`, fixed by `sync`.
+- A `basalt.toml` that does not parse, a `model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
+- Files that were skipped, with the reason, and files that produced no passages (empty ones, for example): listed, but they do not change the verdict, which stays `ready`.
+
+`--json` prints the same content as one document, with `"version": 1`: `verdict` (`ready`, `out_of_date` or `broken`), `files`, `passages`, `pending`, `model` (`name` and `downloaded`), `index_bytes`, `models_bytes`, `last_sync` (seconds since 1970, or `null`), `skipped` and `empty_files`, and `problems`, each with its `verdict`, `message` and `fix`.
+
+`status` exits with `1` only when the collection is broken, and with `0` when it is ready or out of date. It never changes the index or the folder, and never downloads anything, so it works offline. If the folder is not a collection, it fails as the other commands do.
+
 ## Eval
 
 `eval` tells you from numbers whether a change to the configuration made search better or worse. It reads `eval/qa.jsonl` in the collection, one question per line:

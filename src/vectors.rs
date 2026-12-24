@@ -26,26 +26,39 @@ pub fn encode(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// Key in the `meta` table that holds the passage settings the index was split with.
+pub const CHUNKING_KEY: &str = "chunking";
+
 /// Writes the model name, replacing any earlier one.
 pub fn set_model(conn: &Connection, model: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![MODEL_KEY, model],
-    )?;
-    Ok(())
+    set_meta(conn, MODEL_KEY, model)
 }
 
 /// The model that made the vectors in this index, if one was recorded.
 pub fn stored_model(conn: &Connection) -> Result<Option<String>> {
-    let model = conn
+    stored_meta(conn, MODEL_KEY)
+}
+
+/// Writes one value of the `meta` table, replacing any earlier one.
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+/// One value of the `meta` table, if it was recorded.
+pub fn stored_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    let value = conn
         .query_row(
             "SELECT value FROM meta WHERE key = ?1",
-            params![MODEL_KEY],
+            params![key],
             |row| row.get(0),
         )
         .optional()?;
-    Ok(model)
+    Ok(value)
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ pub mod registry;
 pub mod scan;
 #[allow(unsafe_code)]
 pub mod sqlite_ext;
+pub mod status;
 pub mod summary;
 pub mod sync;
 pub mod vectors;

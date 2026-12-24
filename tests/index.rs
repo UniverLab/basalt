@@ -13,7 +13,7 @@ use std::fs;
 
 use basalt_rag::chunk::Passage;
 use basalt_rag::embed::DIMENSIONS;
-use basalt_rag::index::{index_path, Entry, Index};
+use basalt_rag::index::{index_path, sha256_hex, Commit, Entry, FileRecord, Index};
 use basalt_rag::Error;
 use tempfile::TempDir;
 
@@ -197,4 +197,50 @@ fn stored_model_is_none_until_a_build_records_one() {
         index.stored_model().expect("model"),
         Some("intfloat/multilingual-e5-small".to_owned())
     );
+}
+
+#[test]
+fn open_read_only_creates_nothing_and_fails_without_an_index() {
+    let dir = TempDir::new().expect("temp dir");
+    assert!(Index::open_read_only(dir.path()).is_err());
+    assert!(!dir.path().join(".basalt").exists(), "no folder is created");
+}
+
+#[test]
+fn empty_files_lists_read_files_without_passages_and_the_chunking_is_stored() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut index = Index::open(dir.path()).expect("index opens");
+    let text = "hello";
+    let hash = sha256_hex(text.as_bytes());
+    index
+        .store_vectors("model-x", &[(hash.as_str(), axis(0).as_slice())])
+        .expect("vector stored");
+    let record = |path: &str, skipped: Option<&str>| FileRecord {
+        path: path.to_owned(),
+        size: 1,
+        mtime_ns: 1,
+        sha256: String::new(),
+        skipped: skipped.map(str::to_owned),
+    };
+    index
+        .commit(&Commit {
+            drop_files: Vec::new(),
+            passages: vec![(entry("a.md", text, 1), hash)],
+            files: vec![
+                record("a.md", None),
+                record("blank.md", None),
+                record("scan.pdf", Some("scanned: no text layer")),
+            ],
+            model: "model-x".to_owned(),
+            chunking: "max_passage_chars=1600;overlap_chars=200".to_owned(),
+        })
+        .expect("commit");
+
+    let read = Index::open_read_only(dir.path()).expect("opens read only");
+    assert_eq!(read.empty_files().expect("empty files"), vec!["blank.md"]);
+    assert_eq!(
+        read.chunking().expect("chunking").as_deref(),
+        Some("max_passage_chars=1600;overlap_chars=200")
+    );
+    assert!(read.layout_is_current());
 }

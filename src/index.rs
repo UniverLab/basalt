@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
 use crate::chunk::Passage;
@@ -87,6 +87,8 @@ pub struct Commit {
     pub files: Vec<FileRecord>,
     /// Model that made the vectors; recorded in the index.
     pub model: String,
+    /// Passage settings the passages were split with; recorded in the index.
+    pub chunking: String,
 }
 
 /// An open index connection.
@@ -137,6 +139,53 @@ impl Index {
             })?;
         }
         Self::open(root)
+    }
+
+    /// Opens an existing index for reading only. It creates nothing and writes nothing, so
+    /// `status` can use it. Fails when there is no index, or when the file is not a database.
+    pub fn open_read_only(root: &Path) -> Result<Self> {
+        let path = index_path(root);
+        if !path.is_file() {
+            return Err(Error::Db(format!(
+                "there is no index yet at {}",
+                path.display()
+            )));
+        }
+        crate::sqlite_ext::register_extension();
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // Reading the schema makes SQLite read the file header, so a damaged file fails here.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        Ok(Self { conn })
+    }
+
+    /// Whether this index was built in the layout this build writes.
+    #[must_use]
+    pub fn layout_is_current(&self) -> bool {
+        matches!(
+            vectors::stored_meta(&self.conn, "schema_version"),
+            Ok(Some(version)) if version == SCHEMA_VERSION
+        )
+    }
+
+    /// The passage settings the index was split with, if any were recorded.
+    pub fn chunking(&self) -> Result<Option<String>> {
+        vectors::stored_meta(&self.conn, vectors::CHUNKING_KEY)
+    }
+
+    /// Paths of the files that were read without a skip reason but produced no passages, sorted.
+    pub fn empty_files(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path FROM files WHERE skipped IS NULL
+             AND NOT EXISTS (SELECT 1 FROM passages WHERE passages.file = files.path)
+             ORDER BY path",
+        )?;
+        let paths = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(paths)
     }
 
     /// Opens an index that `sync` has already built; fails when there is none, or when
@@ -205,6 +254,7 @@ impl Index {
             upsert_file(&tx, record)?;
         }
         vectors::set_model(&tx, &commit.model)?;
+        vectors::set_meta(&tx, vectors::CHUNKING_KEY, &commit.chunking)?;
         tx.commit()?;
         Ok(())
     }

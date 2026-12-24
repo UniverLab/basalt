@@ -55,6 +55,13 @@ enum Command {
     },
     /// Read the Markdown, text and PDF files of the collection and bring the index up to date
     Sync,
+    /// Say whether the collection is ready, out of date or broken, and what to do about it.
+    /// Changes nothing and downloads nothing; exits 1 only when it is broken.
+    Status {
+        /// Print one JSON document instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Read one PDF and print its text as JSON; `sync` runs this in a child process
     #[command(name = "internal-pdf-extract", hide = true)]
     InternalPdfExtract {
@@ -155,7 +162,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = matches!(
         cli.command,
-        Command::Query { json: true, .. } | Command::Eval { json: true, .. }
+        Command::Query { json: true, .. }
+            | Command::Eval { json: true, .. }
+            | Command::Status { json: true }
     );
     match run(cli.command) {
         Ok(code) => code,
@@ -174,6 +183,7 @@ fn run(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init { path, name } => cmd_init(path, name.as_deref()).map(|()| ExitCode::SUCCESS),
         Command::Sync => cmd_sync().map(|()| ExitCode::SUCCESS),
+        Command::Status { json } => cmd_status(json),
         Command::InternalPdfExtract { path } => basalt_rag::pdf::child::run_child(&path)
             .map_err(Error::Internal)
             .map(|()| ExitCode::SUCCESS),
@@ -261,6 +271,18 @@ fn cmd_sync() -> Result<()> {
     let report = sync(&root, &mut |event| progress.print(&event))?;
     println!("{}", sync_summary(&report));
     Ok(())
+}
+
+fn cmd_status(json: bool) -> Result<ExitCode> {
+    let root = collection_root(&cwd()?)?;
+    let home = basalt_rag::embed::default_home()?;
+    let report = basalt_rag::status::status(&root, &home);
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        print!("{}", report.render());
+    }
+    Ok(ExitCode::from(report.exit_code()))
 }
 
 fn cmd_query(search: &Search) -> Result<ExitCode> {
