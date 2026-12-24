@@ -121,9 +121,37 @@ For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `
 
 `found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`, `eval`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
+
+## Eval
+
+`eval` tells you from numbers whether a change to the configuration made search better or worse. It reads `eval/qa.jsonl` in the collection, one question per line:
+
+```json
+{"query": "how often do I check the balance", "expected_sources": [{"path": "notes/scale.md", "heading": "Calibration"}]}
+```
+
+`expected_sources` lists the places that should answer the question: `path` is relative to the collection, and `heading` (text the heading path must contain) or `page` (for a PDF) narrow it. A passage counts as found when it is in that file and matches the heading or page that is named.
+
+```sh
+basalt-rag eval
+basalt-rag eval --set my-questions.jsonl --k 10
+basalt-rag eval --failures
+basalt-rag eval --json
+basalt-rag eval --min-recall 0.8
+```
+
+It runs the three modes (`words`, `meaning`, `hybrid`) and reports, for each one, the mean recall@k, MRR and nDCG@k over the answered questions. `--k` is the cutoff (default 5, at least 1). The text starts with the model, the passage settings and the number of passages in the index, because two reports with different ones are not comparable. Then come the counts: `questions` is the number of lines, `answered` the ones with an expected source in the index, and `not in the index` the ones whose expected sources are all missing from it. Those are left out of the means.
+
+- `--failures` lists the questions whose expected source did not appear in the first k hybrid results, with the sources missing and the files that came back instead.
+- `--json` prints the same numbers as one document (`json_version` 1), with the failures always included.
+- `--min-recall` makes the command fail with exit code 1 when hybrid recall@k is below the value, for use in CI. The message gives the recall it reached.
+
+`eval` changes nothing. It does not sync the folder, and it does not write the index; when changed files are not in the index yet, it says so, and the numbers come from the index as it is. Run `basalt-rag sync` first to measure the current notes. The same questions over the same index give the same numbers every run. Meaning and hybrid need the model, which is loaded as for `query`.
+
+Recall is the share of the expected sources found in the first k results. MRR is the mean of 1 divided by the rank of the first relevant result. nDCG rewards relevant results that rank higher, against a perfect ordering.
 
 ## Agents
 

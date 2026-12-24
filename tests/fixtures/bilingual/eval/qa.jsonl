@@ -1,0 +1,10 @@
+{"query": "how often do I check the balance", "expected_sources": [{"path": "notes/scale.md", "heading": "Calibration"}]}
+{"query": "when to change the gear oil", "expected_sources": [{"path": "notes/gearbox.md", "heading": "Lubrication"}]}
+{"query": "what does a whine under load mean", "expected_sources": [{"path": "notes/gearbox.md", "heading": "Noise"}]}
+{"query": "spindle slips", "expected_sources": [{"path": "notes/lathe.md"}]}
+{"query": "how to clean the pan", "expected_sources": [{"path": "notes/scale.md", "heading": "Cleaning"}]}
+{"query": "com que frequência verificar a balança", "expected_sources": [{"path": "notes/balanca.md", "heading": "Calibração"}]}
+{"query": "quando trocar o óleo da caixa", "expected_sources": [{"path": "notes/caixa-de-cambio.md", "heading": "Óleo"}]}
+{"query": "chiado sob carga", "expected_sources": [{"path": "notes/caixa-de-cambio.md", "heading": "Ruído"}]}
+{"query": "correia do torno", "expected_sources": [{"path": "notes/torno.md"}]}
+{"query": "procedimento antigo de calibração", "expected_sources": [{"path": "notes/missing.md"}]}

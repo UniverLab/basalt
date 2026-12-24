@@ -18,6 +18,7 @@ pub mod collections;
 pub mod config;
 pub mod embed;
 pub mod error;
+pub mod eval;
 pub mod freshness;
 pub mod fuse;
 pub mod index;

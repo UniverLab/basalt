@@ -1,0 +1,4 @@
+max_passage_chars = 1600
+overlap_chars = 200
+model = "intfloat/multilingual-e5-small"
+respect_gitignore = false

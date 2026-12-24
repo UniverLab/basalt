@@ -49,6 +49,8 @@ pub enum Error {
     Registry { path: PathBuf, message: String },
     /// A result limit outside the allowed range; `limit` is what was asked.
     BadLimit { limit: usize, max: usize },
+    /// `eval` could not run or a threshold was not met; the message says why.
+    Eval(String),
 }
 
 /// Result type used across the library.
@@ -75,6 +77,7 @@ impl Error {
             Self::BadName { .. } => "bad_name",
             Self::Registry { .. } => "registry",
             Self::BadLimit { .. } => "bad_limit",
+            Self::Eval(_) => "eval",
         }
     }
 }
@@ -146,7 +149,9 @@ impl fmt::Display for Error {
                 f,
                 "The index could not be used: {message}. Run `basalt-rag sync` to build or rebuild it."
             ),
-            Self::Model(message) | Self::Network { message } => write!(f, "{message}"),
+            Self::Model(message) | Self::Network { message } | Self::Eval(message) => {
+                write!(f, "{message}")
+            }
             Self::Internal(message) => write!(
                 f,
                 "Basalt hit an internal error: {message}. Please report it with the command you ran."

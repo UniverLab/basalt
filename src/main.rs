@@ -19,7 +19,8 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 use basalt_rag::chunk::Passage;
-use basalt_rag::embed::FreshLoader;
+use basalt_rag::embed::{load_for_collection, FreshLoader};
+use basalt_rag::eval::{self, QA_FILE};
 use basalt_rag::mcp::config::{config_text, Client};
 use basalt_rag::mcp::{serve_stdio, CachedLoader};
 use basalt_rag::progress::ProgressPrinter;
@@ -94,6 +95,25 @@ enum Command {
         #[command(subcommand)]
         action: Option<CollectionsAction>,
     },
+    /// Measure how well the collection answers known questions: recall, MRR and nDCG per
+    /// search mode. Reads `eval/qa.jsonl` and changes nothing.
+    Eval {
+        /// Questions file, one JSON object per line (default: eval/qa.jsonl of the collection)
+        #[arg(long, value_name = "FILE")]
+        set: Option<PathBuf>,
+        /// Cutoff: how many results count
+        #[arg(long, default_value_t = 5, value_parser = parse_limit)]
+        k: usize,
+        /// List the questions whose expected source hybrid search did not find in the top k
+        #[arg(long)]
+        failures: bool,
+        /// Print one JSON document instead of text
+        #[arg(long)]
+        json: bool,
+        /// Fail (exit 1) when hybrid recall is below this value, for use in CI
+        #[arg(long, value_name = "RECALL")]
+        min_recall: Option<f64>,
+    },
     /// Serve the collections to an agent over MCP (standard input and output), or print the
     /// configuration to paste for a client with `--config`
     Mcp {
@@ -133,7 +153,10 @@ fn parse_limit(text: &str) -> std::result::Result<usize, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let json = matches!(cli.command, Command::Query { json: true, .. });
+    let json = matches!(
+        cli.command,
+        Command::Query { json: true, .. } | Command::Eval { json: true, .. }
+    );
     match run(cli.command) {
         Ok(code) => code,
         Err(err) => {
@@ -172,6 +195,13 @@ fn run(command: Command) -> Result<ExitCode> {
             all,
         }),
         Command::Collections { action } => cmd_collections(action).map(|()| ExitCode::SUCCESS),
+        Command::Eval {
+            set,
+            k,
+            failures,
+            json,
+            min_recall,
+        } => cmd_eval(set, k, failures, json, min_recall).map(|()| ExitCode::SUCCESS),
         Command::Mcp {
             config: Some(client),
         } => {
@@ -270,6 +300,36 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn cmd_eval(
+    set: Option<PathBuf>,
+    k: usize,
+    failures: bool,
+    json: bool,
+    min_recall: Option<f64>,
+) -> Result<()> {
+    let root = collection_root(&cwd()?)?;
+    let path = match set {
+        Some(path) => cwd()?.join(path),
+        None => root.join(QA_FILE),
+    };
+    let qa = std::fs::read_to_string(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut progress = ProgressPrinter::default();
+    let mut embedder = load_for_collection(&root, &mut |event| progress.print(&event))?;
+    let report = eval::run(&root, &qa, k, embedder.as_mut())?;
+    if let Some(min) = min_recall {
+        eval::require_recall(&report, min)?;
+    }
+    if json {
+        println!("{}", eval::to_json(&report));
+    } else {
+        print!("{}", eval::render(&report, failures));
+    }
+    Ok(())
 }
 
 fn cmd_collections(action: Option<CollectionsAction>) -> Result<()> {
