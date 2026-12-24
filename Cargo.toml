@@ -1,0 +1,27 @@
+[package]
+name = "basalt-rag"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Turn a folder of notes into a searchable collection, from the terminal or from an agent."
+readme = "README.md"
+publish = false
+
+[lib]
+name = "basalt_rag"
+path = "src/lib.rs"
+
+[[bin]]
+name = "basalt-rag"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"

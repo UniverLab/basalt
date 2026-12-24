@@ -1,0 +1,76 @@
+//! `basalt.toml`: the settings of one collection, and the search for its folder.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+
+/// File name that marks the root of a collection.
+pub const CONFIG_FILE: &str = "basalt.toml";
+
+/// Commented file written by `init`. Every key shows its default.
+pub const TEMPLATE: &str = "\
+# basalt.toml: settings for this collection. Each key shows its default.
+
+# Longest passage, in characters, before a long section is split by paragraph.
+max_passage_chars = 1600
+
+# Characters repeated at the start of the next passage, so a split does not lose context.
+overlap_chars = 200
+";
+
+/// Settings that change how the folder is split into passages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub max_passage_chars: usize,
+    pub overlap_chars: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            max_passage_chars: 1600,
+            overlap_chars: 200,
+        }
+    }
+}
+
+/// Nearest ancestor of `start` (itself included) that holds a `basalt.toml`.
+#[must_use]
+pub fn find_root(start: &Path) -> Option<PathBuf> {
+    let start = start.canonicalize().ok()?;
+    start
+        .ancestors()
+        .find(|dir| dir.join(CONFIG_FILE).is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Like [`find_root`], but a missing collection becomes a readable error.
+pub fn collection_root(start: &Path) -> Result<PathBuf> {
+    find_root(start).ok_or_else(|| Error::NoCollection {
+        start: start.to_path_buf(),
+    })
+}
+
+/// Reads `basalt.toml` from a collection root and checks it.
+pub fn load(root: &Path) -> Result<Config> {
+    let path = root.join(CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let config: Config = toml::from_str(&text).map_err(|err| Error::Config {
+        path: path.clone(),
+        message: err.message().to_owned(),
+    })?;
+    if config.max_passage_chars == 0 || config.overlap_chars >= config.max_passage_chars {
+        return Err(Error::Config {
+            path,
+            message: "max_passage_chars must be above 0 and overlap_chars must be smaller than it"
+                .to_owned(),
+        });
+    }
+    Ok(config)
+}

@@ -1,0 +1,84 @@
+//! Errors a person can meet, each with a stable code and a next step.
+
+use std::fmt;
+use std::path::PathBuf;
+
+/// Everything that can go wrong in Basalt. `code` is part of the `--json` contract.
+#[derive(Debug)]
+pub enum Error {
+    /// No `basalt.toml` in the folder or any parent of it.
+    NoCollection { start: PathBuf },
+    /// The query has no words to search for.
+    EmptyQuery,
+    /// A file or folder could not be read or written.
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// `basalt.toml` is present but not valid.
+    Config { path: PathBuf, message: String },
+    /// The index could not be opened, built or searched.
+    Db(String),
+}
+
+/// Result type used across the library.
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// Stable machine-readable code, printed under `--json`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoCollection { .. } => "no_collection",
+            Self::EmptyQuery => "empty_query",
+            Self::Io { .. } => "io",
+            Self::Config { .. } => "config",
+            Self::Db(_) => "db",
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoCollection { start } => write!(
+                f,
+                "No basalt.toml was found in {} or in any parent folder. Run `basalt-rag init` in the folder you want to search first.",
+                start.display()
+            ),
+            Self::EmptyQuery => write!(
+                f,
+                "The query has no words to search for. Give at least one word, for example: basalt-rag query \"calibration\"."
+            ),
+            Self::Io { path, source } => write!(
+                f,
+                "Could not use {}: {source}. Check that the path exists and that you have permission to use it.",
+                path.display()
+            ),
+            Self::Config { path, message } => write!(
+                f,
+                "The settings in {} are not valid: {message}. Fix that line, or delete the file and run `basalt-rag init` again.",
+                path.display()
+            ),
+            Self::Db(message) => write!(
+                f,
+                "The index could not be used: {message}. Run `basalt-rag sync` to build or rebuild it."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Db(err.to_string())
+    }
+}
