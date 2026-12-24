@@ -5,14 +5,34 @@
 
 pub mod chunk;
 pub mod config;
+pub mod embed;
 pub mod error;
+pub mod fuse;
 pub mod index;
 pub mod init;
 pub mod query;
 pub mod sync;
+pub mod vectors;
 
 pub use config::{collection_root, find_root, Config};
 pub use error::{Error, Result};
 pub use init::{init, InitOutcome};
-pub use query::{error_json, query, to_json, Hit};
-pub use sync::{sync, SyncReport};
+pub use query::{error_json, query, to_json, Hit, Mode};
+pub use sync::{sync, sync_with, SyncReport};
+
+/// Something a long step reports while it runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    /// A model file is about to be downloaded.
+    Download {
+        name: &'static str,
+        url: &'static str,
+        bytes: u64,
+    },
+    /// Passages embedded so far, out of the total, with an estimate of the time left.
+    Embed {
+        done: usize,
+        total: usize,
+        eta_secs: Option<u64>,
+    },
+}

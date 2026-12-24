@@ -1,0 +1,186 @@
+//! Fetching the model files once per user, checked against SHA-256 values pinned here.
+//!
+//! Files live in `~/.basalt/models` and are shared by every collection. A download
+//! goes to a temporary name and is moved into place only after its hash matches, so
+//! an interrupted download never leaves a file that later runs would trust.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::error::{Error, Result};
+use crate::Progress;
+
+/// One file to download: where it comes from and what it must hash to.
+#[derive(Debug, Clone, Copy)]
+pub struct Asset {
+    /// Upstream file name, named in progress and error messages.
+    pub name: &'static str,
+    pub url: &'static str,
+    /// File name inside the store directory.
+    pub file: &'static str,
+    pub bytes: u64,
+    pub sha256: &'static str,
+}
+
+/// Hugging Face revision `614241f622f53c4eeff9890bdc4f31cfecc418b3` of the default model.
+pub const MODEL: Asset = Asset {
+    name: "model.onnx",
+    url: "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx/model.onnx",
+    file: "multilingual-e5-small.onnx",
+    bytes: 470_268_510,
+    sha256: "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665",
+};
+
+/// Tokenizer of the same revision as [`MODEL`].
+pub const TOKENIZER: Asset = Asset {
+    name: "tokenizer.json",
+    url: "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx/tokenizer.json",
+    file: "multilingual-e5-small-tokenizer.json",
+    bytes: 17_082_730,
+    sha256: "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+};
+
+/// Paths of the verified model files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFiles {
+    pub model: PathBuf,
+    pub tokenizer: PathBuf,
+}
+
+/// Downloads a URL into a file. Tests replace this to avoid the network.
+pub trait Fetcher {
+    /// Writes the body of `url` to `dest`. The error text is shown to the person.
+    fn download(&self, url: &str, dest: &Path) -> std::result::Result<(), String>;
+}
+
+/// The real downloader, over HTTPS.
+pub struct HttpFetcher;
+
+impl Fetcher for HttpFetcher {
+    fn download(&self, url: &str, dest: &Path) -> std::result::Result<(), String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(3600))
+            .build()
+            .map_err(|err| err.to_string())?;
+        let mut response = client
+            .get(url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|err| err.to_string())?;
+        let mut file = File::create(dest).map_err(|err| err.to_string())?;
+        io::copy(&mut response, &mut file).map_err(|err| err.to_string())?;
+        Ok(())
+    }
+}
+
+/// Directory that holds the model files, under the Basalt home.
+#[must_use]
+pub fn models_dir(home: &Path) -> PathBuf {
+    home.join("models")
+}
+
+/// Makes sure the default model's two files are present and verified.
+pub fn model_files(
+    home: &Path,
+    fetcher: &dyn Fetcher,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<ModelFiles> {
+    let dir = models_dir(home);
+    Ok(ModelFiles {
+        model: ensure_file(&dir, &MODEL, fetcher, progress)?,
+        tokenizer: ensure_file(&dir, &TOKENIZER, fetcher, progress)?,
+    })
+}
+
+/// Returns the verified path of `asset` in `dir`, downloading it first when absent.
+///
+/// A file that does not hash to the pinned value is deleted and an error is returned.
+pub fn ensure_file(
+    dir: &Path,
+    asset: &Asset,
+    fetcher: &dyn Fetcher,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf> {
+    let path = dir.join(asset.file);
+    if path.is_file() {
+        return verified(&path, asset).map(|()| path);
+    }
+    progress(Progress::Download {
+        name: asset.name,
+        url: asset.url,
+        bytes: asset.bytes,
+    });
+    fs::create_dir_all(dir).map_err(|source| Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let temp = dir.join(format!("{}.download-{}", asset.file, std::process::id()));
+    let _guard = RemoveOnDrop::new(temp.clone());
+    fetcher.download(asset.url, &temp).map_err(|reason| Error::Network {
+        message: format!(
+            "could not fetch {} from {} ({reason}). Check the connection and run `basalt-rag sync` again; the index is unchanged.",
+            asset.name, asset.url
+        ),
+    })?;
+    verified(&temp, asset)?;
+    fs::rename(&temp, &path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Checks the hash of `path`; on mismatch deletes it and fails.
+pub fn verified(path: &Path, asset: &Asset) -> Result<()> {
+    let actual = file_sha256(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if actual == asset.sha256 {
+        return Ok(());
+    }
+    let _ = fs::remove_file(path);
+    Err(Error::Model(format!(
+        "{} failed its SHA-256 check (expected {}, got {actual}) and was deleted. Run `basalt-rag sync` again to download it.",
+        asset.name, asset.sha256
+    )))
+}
+
+/// SHA-256 of a file, in lowercase hex.
+pub fn file_sha256(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 1 << 16];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Deletes a temporary file when it goes out of scope, unless it was renamed first.
+pub struct RemoveOnDrop(PathBuf);
+
+impl RemoveOnDrop {
+    /// Guards `path`; it is removed on drop if it still exists.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}

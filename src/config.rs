@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::embed::MODEL_ID;
 use crate::error::{Error, Result};
 
 /// File name that marks the root of a collection.
@@ -18,6 +19,9 @@ max_passage_chars = 1600
 
 # Characters repeated at the start of the next passage, so a split does not lose context.
 overlap_chars = 200
+
+# Model that makes the meaning vectors. Changing it makes query refuse until sync runs again.
+model = \"intfloat/multilingual-e5-small\"
 ";
 
 /// Settings that change how the folder is split into passages.
@@ -26,6 +30,8 @@ overlap_chars = 200
 pub struct Config {
     pub max_passage_chars: usize,
     pub overlap_chars: usize,
+    /// Name of the embedding model; see [`crate::embed::MODEL_ID`].
+    pub model: String,
 }
 
 impl Default for Config {
@@ -33,6 +39,7 @@ impl Default for Config {
         Self {
             max_passage_chars: 1600,
             overlap_chars: 200,
+            model: MODEL_ID.to_owned(),
         }
     }
 }
@@ -65,6 +72,12 @@ pub fn load(root: &Path) -> Result<Config> {
         path: path.clone(),
         message: err.message().to_owned(),
     })?;
+    if config.model.trim().is_empty() {
+        return Err(Error::Config {
+            path,
+            message: "model must name an embedding model".to_owned(),
+        });
+    }
     if config.max_passage_chars == 0 || config.overlap_chars >= config.max_passage_chars {
         return Err(Error::Config {
             path,

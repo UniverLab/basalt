@@ -5,10 +5,17 @@ use std::path::{Path, PathBuf};
 
 use walkdir::{DirEntry, WalkDir};
 
+use std::time::{Duration, Instant};
+
 use crate::chunk::{chunk_markdown, chunk_text, Passage};
 use crate::config::{self, Config};
+use crate::embed::{self, fetch::HttpFetcher, Embedder};
 use crate::error::Result;
 use crate::index::{Entry, Index};
+use crate::Progress;
+
+/// Passages per call to the embedder; progress is reported after each.
+const EMBED_BATCH: usize = 16;
 
 /// What a sync read, stored and skipped.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -19,8 +26,28 @@ pub struct SyncReport {
     pub skipped: Vec<(String, String)>,
 }
 
-/// Reads every Markdown and plain text file under `root` and rebuilds the index.
-pub fn sync(root: &Path) -> Result<SyncReport> {
+/// Reads every Markdown and plain text file under `root`, embeds each passage and
+/// rebuilds the index. The model is loaded before the index is touched, so a missing
+/// model leaves the previous index usable.
+pub fn sync(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<SyncReport> {
+    let config = config::load(root)?;
+    let home = embed::default_home()?;
+    let mut embedder = embed::load(
+        &home,
+        &root.join(config::CONFIG_FILE),
+        &config.model,
+        &HttpFetcher,
+        progress,
+    )?;
+    sync_with(root, &mut embedder, progress)
+}
+
+/// Like [`sync`], with the embedder given by the caller. Tests use this with a fake.
+pub fn sync_with(
+    root: &Path,
+    embedder: &mut dyn Embedder,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<SyncReport> {
     let config = config::load(root)?;
     let mut report = SyncReport::default();
     let mut entries = Vec::new();
@@ -30,10 +57,43 @@ pub fn sync(root: &Path) -> Result<SyncReport> {
             Err((path, reason)) => report.skipped.push((relative(root, &path), reason)),
         }
     }
+    let texts: Vec<&str> = entries.iter().map(|e| e.passage.text.as_str()).collect();
+    let vectors = embed_all(embedder, &texts, progress)?;
     let mut index = Index::open(root)?;
-    index.replace_all(&entries)?;
+    index.replace_all(&entries, &vectors, embedder.model_id())?;
     report.passages = entries.len();
     Ok(report)
+}
+
+/// Embeds every text in batches, reporting progress and an estimate of the time left.
+fn embed_all(
+    embedder: &mut dyn Embedder,
+    texts: &[&str],
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Vec<Vec<f32>>> {
+    let total = texts.len();
+    let started = Instant::now();
+    let mut vectors = Vec::with_capacity(total);
+    for batch in texts.chunks(EMBED_BATCH) {
+        vectors.extend(embedder.embed_passages(batch)?);
+        let done = vectors.len();
+        progress(Progress::Embed {
+            done,
+            total,
+            eta_secs: eta(started.elapsed(), done, total),
+        });
+    }
+    Ok(vectors)
+}
+
+/// Seconds left, estimated from the average time per passage so far.
+#[must_use]
+pub fn eta(elapsed: Duration, done: usize, total: usize) -> Option<u64> {
+    if done == 0 || done > total {
+        return None;
+    }
+    let per_passage = elapsed.as_secs_f64() / done as f64;
+    Some((per_passage * (total - done) as f64).round() as u64)
 }
 
 /// Files under `root` in a stable order; dot-folders such as `.basalt` are skipped.
@@ -120,4 +180,16 @@ pub fn relative(root: &Path, path: &Path) -> String {
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eta_scales_the_average_time_per_passage() {
+        assert_eq!(eta(Duration::from_secs(10), 5, 25), Some(40));
+        assert_eq!(eta(Duration::from_secs(10), 0, 25), None);
+        assert_eq!(eta(Duration::from_secs(10), 25, 25), Some(0));
+    }
 }

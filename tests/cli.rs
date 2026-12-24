@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use basalt_rag::embed::fake::FakeEmbedder;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -23,12 +24,14 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("stderr is UTF-8")
 }
 
+/// Builds a collection through the library with the fake embedder: the binary's
+/// `sync` would download the real model, which tests never do.
 fn collection_with_note(note: &str) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
-    assert!(run(dir.path(), &["init"]).status.success());
+    basalt_rag::init(dir.path()).expect("init");
     fs::create_dir_all(dir.path().join("notes")).expect("notes folder");
     fs::write(dir.path().join("notes/a.md"), note).expect("note written");
-    assert!(run(dir.path(), &["sync"]).status.success());
+    basalt_rag::sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
     dir
 }
 
@@ -60,7 +63,7 @@ fn init_in_a_folder_with_a_collection_changes_nothing() {
 #[test]
 fn query_finds_words_without_accents_or_case() {
     let dir = collection_with_note("# Lab\n\n## Setup\n\nCalibración de la balanza cada semana.\n");
-    let output = run(dir.path(), &["query", "calibracion"]);
+    let output = run(dir.path(), &["query", "calibracion", "--mode", "words"]);
     assert!(output.status.success());
     let text = stdout(&output);
     assert!(text.contains("Calibración de la balanza"), "output: {text}");
@@ -92,7 +95,7 @@ fn sync_without_a_collection_names_init() {
 fn subfolder_uses_the_nearest_parent_collection() {
     let dir = collection_with_note("The gearbox needs oil.\n");
     let sub = dir.path().join("notes");
-    let output = run(&sub, &["query", "gearbox"]);
+    let output = run(&sub, &["query", "gearbox", "--mode", "words"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(stdout(&output).contains("notes/a.md"));
 }
@@ -100,10 +103,14 @@ fn subfolder_uses_the_nearest_parent_collection() {
 #[test]
 fn query_json_has_version_and_results() {
     let dir = collection_with_note("The gearbox needs oil.\n");
-    let output = run(dir.path(), &["query", "gearbox", "--json"]);
+    let output = run(
+        dir.path(),
+        &["query", "gearbox", "--json", "--mode", "words"],
+    );
     assert!(output.status.success());
     let document: Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
-    assert_eq!(document["version"], 1);
+    assert_eq!(document["version"], 2);
+    assert_eq!(document["mode"], "words");
     assert_eq!(document["query"], "gearbox");
     let first = &document["results"][0];
     assert_eq!(first["file"], "notes/a.md");
@@ -118,32 +125,12 @@ fn query_json_error_is_json_on_stdout_with_code() {
     let output = run(dir.path(), &["query", "anything", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     let document: Value = serde_json::from_str(&stdout(&output)).expect("error is JSON on stdout");
-    assert_eq!(document["version"], 1);
+    assert_eq!(document["version"], 2);
     assert_eq!(document["error"]["code"], "no_collection");
     assert!(document["error"]["message"]
         .as_str()
         .expect("message")
         .contains("basalt-rag init"));
-}
-
-#[test]
-fn sync_reports_read_stored_and_skipped_files_on_one_line() {
-    let dir = collection_with_note("Some words here.\n");
-    fs::write(dir.path().join("notes/picture.png"), [0u8, 1, 2]).expect("binary written");
-    fs::write(dir.path().join("notes/empty.txt"), "  \n").expect("empty written");
-    let output = run(dir.path(), &["sync"]);
-    assert!(output.status.success());
-    let text = stdout(&output);
-    assert_eq!(text.lines().count(), 1, "summary: {text}");
-    assert!(
-        text.contains("Read 1 file, stored 1 passage"),
-        "summary: {text}"
-    );
-    assert!(
-        text.contains("notes/picture.png (unsupported type)"),
-        "summary: {text}"
-    );
-    assert!(text.contains("notes/empty.txt (empty)"), "summary: {text}");
 }
 
 #[test]

@@ -19,6 +19,15 @@ pub enum Error {
     Config { path: PathBuf, message: String },
     /// The index could not be opened, built or searched.
     Db(String),
+    /// The local model or ONNX Runtime is missing, damaged or cannot run.
+    Model(String),
+    /// A model file could not be downloaded. The message names the file and the address.
+    Network { message: String },
+    /// The index was built with another model than `basalt.toml` names.
+    ModelMismatch {
+        stored: Option<String>,
+        configured: String,
+    },
 }
 
 /// Result type used across the library.
@@ -34,6 +43,9 @@ impl Error {
             Self::Io { .. } => "io",
             Self::Config { .. } => "config",
             Self::Db(_) => "db",
+            Self::Model(_) => "model",
+            Self::Network { .. } => "network",
+            Self::ModelMismatch { .. } => "model_mismatch",
         }
     }
 }
@@ -63,6 +75,12 @@ impl fmt::Display for Error {
             Self::Db(message) => write!(
                 f,
                 "The index could not be used: {message}. Run `basalt-rag sync` to build or rebuild it."
+            ),
+            Self::Model(message) | Self::Network { message } => write!(f, "{message}"),
+            Self::ModelMismatch { stored, configured } => write!(
+                f,
+                "The index was built with {}, but basalt.toml names {configured}. Run `basalt-rag sync` to embed the passages again with it, or query with `--mode words`.",
+                stored.as_deref().map_or("no recorded model".to_owned(), |m| format!("the model {m}"))
             ),
         }
     }

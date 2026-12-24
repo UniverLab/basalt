@@ -1,0 +1,54 @@
+# UniverLab's default cargo-deny policy (workflows/config/deny.toml) plus the one
+# exception Basalt needs, listed under [advisories].
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities fail. Unmaintained/unsound notices fail too, for crates
+# anywhere in the tree: a dead dependency is a decision to take, not to ignore.
+version = 2
+yanked = "deny"
+unmaintained = "all"
+ignore = [
+  # `paste` is unmaintained, with no known vulnerability. It is a macro that runs
+  # only while compiling, brought by `tokenizers`, and has no safe upgrade.
+  # Remove this line when `tokenizers` stops using it.
+  { id = "RUSTSEC-2024-0436", reason = "compile-time macro behind tokenizers; unmaintained, not vulnerable" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses compatible with shipping MIT/Apache binaries.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "CC0-1.0",
+  "MPL-2.0",
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+# The allow-list is lab-wide; a crate that uses only some of it is fine.
+unused-allowed-license = "allow"
+
+[bans]
+# Duplicate versions are reported, not failed: most come from upstream and a
+# gate a crate cannot fix on its own teaches people to ignore gates.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

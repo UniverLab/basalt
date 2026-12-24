@@ -21,25 +21,38 @@ basalt-rag sync
 
 The collection reads every `.md` and `.txt` file under its folder (dot-folders are skipped) and stores the passages in `.basalt/index.db`. It ends with one line: how many files were read, how many passages were stored, and which files were skipped and why.
 
+`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While a large folder is embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable.
+
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `max_passage_chars`.
 
-## Search by words
+## Search
 
 ```sh
 basalt-rag query "calibration balance"
 basalt-rag query "calibracion" --limit 10
-basalt-rag query "calibracion" --json
+basalt-rag query "how often to check the scale" --mode meaning
+basalt-rag query "calibracion" --mode words --json
 ```
 
-Every word must appear in the passage. Case and accents are ignored, so `calibracion` finds `calibración`. Each result shows its file (relative to the collection), its heading path, its lines and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
+`--mode` chooses the search:
+
+- `hybrid` (the default) combines the two searches below, so it finds both exact words and passages that mean the same thing, even in another language.
+- `words` returns passages that contain every word. Case and accents are ignored, so `calibracion` finds `calibración`. It never loads the model, so it works offline without a download.
+- `meaning` returns the passages closest in meaning to the query.
+
+Each result shows its file (relative to the collection), its heading path, its lines and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
+
+Meaning and hybrid search need the model that `sync` used. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
 With `--json`, the output is one document:
 
 ```json
-{"version": 1, "query": "calibracion", "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "text": "..."}]}
+{"version": 2, "query": "calibracion", "mode": "hybrid", "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}]}
 ```
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`.
+`found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
+
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
@@ -48,6 +61,7 @@ Exit codes: `0` success, `1` error, `2` wrong usage.
 ```toml
 max_passage_chars = 1600  # longest passage, in characters
 overlap_chars = 200       # characters repeated at the start of the next passage
+model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vectors
 ```
 
 `max_passage_chars` must be above 0, and `overlap_chars` must be smaller than it. Otherwise `sync` stops with a `config` error that names the file. `query` reads the index only, so it does not check these settings.

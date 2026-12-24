@@ -6,9 +6,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use basalt_rag::embed::{self, fetch::HttpFetcher};
+use basalt_rag::query::verify_model;
 use basalt_rag::{
-    collection_root, error_json, init, query, sync, to_json, Error, Hit, InitOutcome, Result,
-    SyncReport,
+    collection_root, config, error_json, init, query, sync, to_json, Error, Hit, InitOutcome, Mode,
+    Progress, Result, SyncReport,
 };
 use clap::{Parser, Subcommand};
 
@@ -43,6 +45,9 @@ enum Command {
         /// Most passages to print
         #[arg(long, default_value_t = 5, value_parser = parse_limit)]
         limit: usize,
+        /// words, meaning, or hybrid (both, merged)
+        #[arg(long, default_value = "hybrid", value_parser = str::parse::<Mode>)]
+        mode: Mode,
     },
 }
 
@@ -74,7 +79,12 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Init { path } => cmd_init(path),
         Command::Sync => cmd_sync(),
-        Command::Query { words, json, limit } => cmd_query(&words.join(" "), json, limit),
+        Command::Query {
+            words,
+            json,
+            limit,
+            mode,
+        } => cmd_query(&words.join(" "), json, limit, mode),
     }
 }
 
@@ -105,20 +115,65 @@ fn cmd_init(path: Option<PathBuf>) -> Result<()> {
 
 fn cmd_sync() -> Result<()> {
     let root = collection_root(&cwd()?)?;
-    let report = sync(&root)?;
+    let mut progress = ProgressPrinter::default();
+    let report = sync(&root, &mut |event| progress.print(&event))?;
     println!("{}", sync_summary(&report));
     Ok(())
 }
 
-fn cmd_query(text: &str, json: bool, limit: usize) -> Result<()> {
+fn cmd_query(text: &str, json: bool, limit: usize, mode: Mode) -> Result<()> {
     let root = collection_root(&cwd()?)?;
-    let hits = query(&root, text, limit)?;
+    let hits = if mode == Mode::Words {
+        query(&root, text, mode, limit, None)?
+    } else {
+        verify_model(&root)?;
+        let model = config::load(&root)?.model;
+        let mut progress = ProgressPrinter::default();
+        let mut embedder = embed::load(
+            &embed::default_home()?,
+            &root.join(config::CONFIG_FILE),
+            &model,
+            &HttpFetcher,
+            &mut |event| progress.print(&event),
+        )?;
+        query(&root, text, mode, limit, Some(&mut embedder))?
+    };
     if json {
-        println!("{}", to_json(text, &hits));
+        println!("{}", to_json(text, mode, &hits));
     } else {
         print_hits(&hits, text);
     }
     Ok(())
+}
+
+/// Prints progress to stderr: each download once, and embedding every 5 per cent.
+#[derive(Default)]
+struct ProgressPrinter {
+    last_step: Option<usize>,
+}
+
+impl ProgressPrinter {
+    fn print(&mut self, event: &Progress) {
+        match event {
+            Progress::Download { name, url, bytes } => eprintln!(
+                "Downloading {name} from {url} ({:.0} MB), once per user.",
+                *bytes as f64 / 1e6
+            ),
+            Progress::Embed {
+                done,
+                total,
+                eta_secs,
+            } => {
+                let step = done * 20 / (*total).max(1);
+                if self.last_step == Some(step) && done != total {
+                    return;
+                }
+                self.last_step = Some(step);
+                let left = eta_secs.map_or(String::new(), |secs| format!(", about {secs} s left"));
+                eprintln!("Embedded {done} of {total} passages{left}.");
+            }
+        }
+    }
 }
 
 /// One line: what was read, stored and skipped.
@@ -160,16 +215,51 @@ fn print_hits(hits: &[Hit], text: &str) {
         println!(
             "{}. {}, lines {}-{}",
             n + 1,
-            hit.file,
-            hit.passage.start_line,
-            hit.passage.end_line
+            hit.entry.file,
+            hit.entry.passage.start_line,
+            hit.entry.passage.end_line
         );
-        if !hit.passage.heading_path.is_empty() {
-            println!("   {}", hit.passage.heading_path);
+        if !hit.entry.passage.heading_path.is_empty() {
+            println!("   {}", hit.entry.passage.heading_path);
         }
-        for line in hit.passage.text.lines() {
+        for line in hit.entry.passage.text.lines() {
             println!("   {line}");
         }
         println!();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_counts_and_lists_skipped_files_on_one_line() {
+        let report = SyncReport {
+            files_read: 2,
+            passages: 3,
+            skipped: vec![
+                ("pic.png".to_owned(), "unsupported type".to_owned()),
+                ("empty.txt".to_owned(), "empty".to_owned()),
+            ],
+        };
+        let line = sync_summary(&report);
+        assert_eq!(line.lines().count(), 1, "summary: {line}");
+        assert!(line.contains("Read 2 files, stored 3 passages"), "{line}");
+        assert!(line.contains("pic.png (unsupported type)"), "{line}");
+        assert!(line.contains("empty.txt (empty)"), "{line}");
+    }
+
+    #[test]
+    fn summary_without_skips_is_one_short_line() {
+        let report = SyncReport {
+            files_read: 1,
+            passages: 1,
+            skipped: Vec::new(),
+        };
+        assert_eq!(
+            sync_summary(&report),
+            "Read 1 file, stored 1 passage in .basalt/index.db."
+        );
     }
 }

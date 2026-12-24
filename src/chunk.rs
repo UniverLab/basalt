@@ -319,6 +319,7 @@ mod tests {
         Config {
             max_passage_chars: max,
             overlap_chars: overlap,
+            model: crate::embed::MODEL_ID.to_owned(),
         }
     }
 
