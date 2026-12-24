@@ -37,7 +37,7 @@ Only one `sync` runs in a collection at a time. A second one waits about 10 seco
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `max_passage_chars`.
 
-PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` where Markdown cites lines. Words split by a hyphen at a line end are joined, and headers, footers and page numbers that repeat through the document are left out.
+PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` (or `page 3` when it is one page) where Markdown cites lines. Words split by a hyphen at a line end are joined. A header, footer or page number is left out when the same line repeats on at least half of the pages, in a document of three pages or more.
 
 - Each PDF is read in its own process with a 30-second limit. A file that crashes or runs past the limit is reported by name with the reason (`crashed: ...` or `timed out`), and the rest of the sync goes on. A failed file is not read again until it changes.
 - A PDF with no text layer (a scan) is reported as `scanned: no text layer` and is not indexed. Basalt does not run OCR. An encrypted PDF is reported as `encrypted`.
