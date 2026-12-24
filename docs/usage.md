@@ -13,13 +13,13 @@ You can also give a folder: `basalt-rag init my-notes` (default: the current fol
 
 This writes `basalt.toml` (the settings, with their defaults) and a `.basalt/` folder for the index. `.basalt/` has its own ignore file, so git will not commit the index by accident. Running `init` in a folder that already has a `basalt.toml` changes nothing in the folder, but still registers it if it is not registered yet.
 
-`init` also gives the collection a name and registers it for you, so you can search it from any folder (see [Collections](#collections)). The name is the folder's name; choose another with `--name`:
+`init` also gives the collection a name and registers it for you, so you can search it from any folder (see [Collections](#collections)). The name comes from the folder's name: lowercased, with each character other than a letter, digit, `-` or `_` turned into `-`, and the ends trimmed (a folder with no usable characters is named `collection`). Choose another with `--name` when you register the folder:
 
 ```sh
 basalt-rag init --name papers
 ```
 
-Names use 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit. A name that another folder already has is refused, and the message suggests a free one, such as `papers-2`. Nothing is written in the folder when the name is refused.
+Names use 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit. A name that another folder already has is refused, and the message suggests a free one, such as `papers-2`. Nothing is written in the folder when the name is refused. A folder that is already registered keeps its name: `--name` does not rename it, and `init` says which name it has.
 
 ## Index the files
 
@@ -63,7 +63,7 @@ A collection is a folder with a `basalt.toml`. Each one keeps its own index insi
 basalt-rag collections
 ```
 
-prints each registered collection: its name and folder, how many files and passages it indexes, when it was last synced, and whether its folder is missing. The count and the time are shown with `-` when the folder is missing; an index that cannot be read is listed with the reason.
+prints each registered collection: its name and folder, how many files and passages it indexes, when it was last synced (`never` before the first sync), and whether its folder is missing. The count and the time are shown with `-` when the folder is missing; an index that cannot be read is listed with the reason.
 
 To stop searching a collection by its name, forget it:
 
