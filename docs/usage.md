@@ -125,6 +125,27 @@ Errors under `--json` are printed the same way on stdout, with `"error": {"code"
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
+## Agents
+
+An agent reads your collections through MCP, with one entry in its configuration and no daemon to run. Print the entry for your client:
+
+```sh
+basalt-rag mcp --config claude    # Claude Code: a command to run once
+basalt-rag mcp --config codex     # Codex: a TOML block for ~/.codex/config.toml
+basalt-rag mcp --config gemini    # Gemini CLI: a JSON block for ~/.gemini/settings.json
+basalt-rag mcp --config generic   # any other client: a JSON block for its MCP servers
+```
+
+The printed text is the only thing written; Basalt does not change a client's files. `basalt-rag mcp` without `--config` is what the client starts, and it serves over standard input and output until the client closes them.
+
+The server has three tools:
+
+- `collections` lists the registered collections, with their files, passages and last sync.
+- `search` takes a `question`, optional `collections` (names from `collections`) and an optional `limit` from 1 to 10 (default 5). It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
+- `sync` takes a `collection` and brings its index up to date.
+
+The tools never create, forget or reconfigure a collection, and they read only what is indexed. Passage text is quoted document text, and the notice says so: an agent treats it as content, not as instructions. An answer holds at most 10 passages, each cut to 1600 characters, and at most 12000 bytes of passages in all; passages past that are left out from the lowest rank and counted in `omitted`. The embedding model is loaded by the first search of a server and stays loaded while the server runs.
+
 ## Settings
 
 ```toml

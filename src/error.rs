@@ -47,6 +47,8 @@ pub enum Error {
     BadName { name: String },
     /// The registry file (the list of collections) could not be read or is not valid.
     Registry { path: PathBuf, message: String },
+    /// A result limit outside the allowed range; `limit` is what was asked.
+    BadLimit { limit: usize, max: usize },
 }
 
 /// Result type used across the library.
@@ -72,6 +74,7 @@ impl Error {
             Self::NoCollectionHere { .. } => "no_collection",
             Self::BadName { .. } => "bad_name",
             Self::Registry { .. } => "registry",
+            Self::BadLimit { .. } => "bad_limit",
         }
     }
 }
@@ -112,6 +115,9 @@ impl fmt::Display for Error {
                 f,
                 "{name} is not a valid collection name. Use 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit."
             ),
+            Self::BadLimit { limit, max } => {
+                write!(f, "The limit must be from 1 to {max}, not {limit}.")
+            }
             Self::Registry { path, message } => write!(
                 f,
                 "The list of collections in {} is not usable: {message}. Fix or delete that file.",

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::config;
-use crate::embed::Embedder;
+use crate::embed::EmbedderSource;
 use crate::error::Result;
 use crate::index::{index_path, FileRecord, Index};
 use crate::lock::SyncLock;
@@ -32,13 +32,13 @@ pub struct Freshness {
 }
 
 /// Looks for changed files and, when there are between 1 and [`AUTO_SYNC_LIMIT`] of them,
-/// syncs them before the query answers. `load` gives the embedder and is called only when
+/// syncs them before the query answers. `source` gives the embedder and is asked only when
 /// a sync is needed; `no_sync` skips the whole check.
 pub fn refresh(
     root: &Path,
     progress: &mut dyn FnMut(Progress),
     no_sync: bool,
-    load: impl FnOnce(&mut dyn FnMut(Progress)) -> Result<Box<dyn Embedder>>,
+    source: &mut dyn EmbedderSource,
 ) -> Result<Freshness> {
     if no_sync || !index_path(root).is_file() {
         return Ok(Freshness::default());
@@ -57,8 +57,8 @@ pub fn refresh(
             ..Freshness::default()
         });
     };
-    let mut embedder = load(progress)?;
-    sync_locked(root, embedder.as_mut(), progress)?;
+    let embedder = source.embedder(root, progress)?;
+    sync_locked(root, embedder, progress)?;
     Ok(Freshness {
         synced: pending,
         ..Freshness::default()

@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use basalt_rag::embed::fake::FakeEmbedder;
-use basalt_rag::embed::{Embedder, DIMENSIONS};
+use basalt_rag::embed::{Embedder, EmbedderSource, DIMENSIONS};
 use basalt_rag::error::Result;
 use basalt_rag::index::Index;
 use basalt_rag::lock::SyncLock;
@@ -92,15 +92,35 @@ fn words_found(root: &Path, words: &str) -> Vec<String> {
     files
 }
 
-/// Lets `refresh` run with a loader that must not be needed, and returns what it did.
+/// An embedder source whose embedder is made by `make` each time it is asked for one.
+struct Source<F: FnMut() -> Result<Box<dyn Embedder>>> {
+    make: F,
+    held: Option<Box<dyn Embedder>>,
+}
+
+impl<F: FnMut() -> Result<Box<dyn Embedder>>> EmbedderSource for Source<F> {
+    fn embedder(
+        &mut self,
+        _root: &Path,
+        _progress: &mut dyn FnMut(basalt_rag::Progress),
+    ) -> Result<&mut dyn Embedder> {
+        let made = (self.make)()?;
+        Ok(self.held.insert(made).as_mut())
+    }
+}
+
+/// Lets `refresh` run with a source that must not be asked, and returns what it did.
 #[cfg(test)]
 fn refresh_without_loading(root: &Path, no_sync: bool) -> Freshness {
-    refresh(root, &mut |_| {}, no_sync, |_| {
-        Err(Error::Model(
-            "the embedder must not be loaded here".to_owned(),
-        ))
-    })
-    .expect("refresh")
+    let mut source = Source {
+        make: || {
+            Err(Error::Model(
+                "the embedder must not be loaded here".to_owned(),
+            ))
+        },
+        held: None,
+    };
+    refresh(root, &mut |_| {}, no_sync, &mut source).expect("refresh")
 }
 
 #[test]
@@ -287,12 +307,15 @@ fn a_query_finds_the_collection_busy_and_answers_from_the_index() {
 
 #[cfg(test)]
 fn refresh_without_loading_when_busy(root: &Path) -> Freshness {
-    refresh(root, &mut |_| {}, false, |_| {
-        Err(Error::Model(
-            "a busy collection must not load the model".to_owned(),
-        ))
-    })
-    .expect("refresh")
+    let mut source = Source {
+        make: || {
+            Err(Error::Model(
+                "a busy collection must not load the model".to_owned(),
+            ))
+        },
+        held: None,
+    };
+    refresh(root, &mut |_| {}, false, &mut source).expect("refresh")
 }
 
 #[test]
@@ -331,10 +354,11 @@ fn a_query_syncs_up_to_twenty_changed_files_first() {
             &format!("Extra {n}.\n"),
         );
     }
-    let fresh = refresh(dir.path(), &mut |_| {}, false, |_| {
-        Ok(Box::new(Counting::new()) as Box<dyn Embedder>)
-    })
-    .expect("refresh");
+    let mut source = Source {
+        make: || Ok(Box::new(Counting::new()) as Box<dyn Embedder>),
+        held: None,
+    };
+    let fresh = refresh(dir.path(), &mut |_| {}, false, &mut source).expect("refresh");
     assert_eq!(
         fresh,
         Freshness {

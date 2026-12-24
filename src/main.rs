@@ -14,16 +14,20 @@
 )]
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::SystemTime;
 
 use basalt_rag::chunk::Passage;
-use basalt_rag::embed::{self, fetch::HttpFetcher, Embedder};
+use basalt_rag::embed::FreshLoader;
+use basalt_rag::mcp::config::{config_text, Client};
+use basalt_rag::mcp::{serve_stdio, CachedLoader};
+use basalt_rag::progress::ProgressPrinter;
 use basalt_rag::registry::{self, Registry};
+use basalt_rag::summary::{plural, sync_summary};
 use basalt_rag::{
-    collection_root, collections, config, error_json, multi, problem_error_json, sync, to_json,
-    CollectionHit, Error, Freshness, InitOutcome, Mode, Progress, Result, SyncReport,
+    collection_root, collections, error_json, multi, problem_error_json, sync, to_json,
+    CollectionHit, Error, Freshness, InitOutcome, Mode, Result,
 };
 use clap::{Parser, Subcommand};
 
@@ -89,6 +93,13 @@ enum Command {
     Collections {
         #[command(subcommand)]
         action: Option<CollectionsAction>,
+    },
+    /// Serve the collections to an agent over MCP (standard input and output), or print the
+    /// configuration to paste for a client with `--config`
+    Mcp {
+        /// Print the configuration for this client and exit: claude, codex, gemini or generic
+        #[arg(long, value_name = "CLIENT", value_parser = str::parse::<Client>)]
+        config: Option<Client>,
     },
 }
 
@@ -161,6 +172,15 @@ fn run(command: Command) -> Result<ExitCode> {
             all,
         }),
         Command::Collections { action } => cmd_collections(action).map(|()| ExitCode::SUCCESS),
+        Command::Mcp {
+            config: Some(client),
+        } => {
+            println!("{}", config_text(client));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Mcp { config: None } => {
+            serve_stdio(Box::new(CachedLoader::default())).map(|()| ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -224,7 +244,7 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
         search.limit,
         search.no_sync,
         &mut |event| printer.borrow_mut().print(&event),
-        &mut load_embedder,
+        &mut FreshLoader::default(),
     )?;
     let many = selection.len() > 1;
     for (name, fresh) in &answer.freshness {
@@ -296,19 +316,6 @@ fn print_collections(rows: &[collections::Row], now: SystemTime) {
     }
 }
 
-/// The embedding model that `basalt.toml` names, loaded from the Basalt home folder.
-fn load_embedder(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Box<dyn Embedder>> {
-    let model = config::load(root)?.model;
-    let embedder = embed::load(
-        &embed::default_home()?,
-        &root.join(config::CONFIG_FILE),
-        &model,
-        &HttpFetcher,
-        progress,
-    )?;
-    Ok(Box::new(embedder))
-}
-
 /// Tells on stderr what the freshness check did, so the answer on stdout stays clean.
 /// `prefix` names the collection when several are searched.
 fn print_freshness(prefix: &str, fresh: &Freshness) {
@@ -326,76 +333,6 @@ fn print_freshness(prefix: &str, fresh: &Freshness) {
             fresh.pending,
             if fresh.pending == 1 { "file is" } else { "files are" }
         );
-    }
-}
-
-/// Prints progress to stderr: each download once, and embedding every 5 per cent.
-#[derive(Default)]
-struct ProgressPrinter {
-    last_step: Option<usize>,
-}
-
-impl ProgressPrinter {
-    fn print(&mut self, event: &Progress) {
-        match event {
-            Progress::Download { name, url, bytes } => eprintln!(
-                "Downloading {name} from {url} ({:.0} MB), once per user.",
-                *bytes as f64 / 1e6
-            ),
-            Progress::Embed {
-                done,
-                total,
-                eta_secs,
-            } => {
-                let step = done * 20 / (*total).max(1);
-                if self.last_step == Some(step) && done != total {
-                    return;
-                }
-                self.last_step = Some(step);
-                let left = eta_secs.map_or(String::new(), |secs| format!(", about {secs} s left"));
-                eprintln!("Embedded {done} of {total} passages{left}.");
-            }
-        }
-    }
-}
-
-/// One line: what changed, what was embedded, what the index holds, and what was skipped.
-fn sync_summary(report: &SyncReport) -> String {
-    let mut line = if report.changed == 0 && report.removed == 0 {
-        format!(
-            "No file changed since the last sync, so nothing was embedded. The index holds {} in .basalt/index.db.",
-            plural(report.passages, "passage")
-        )
-    } else {
-        format!(
-            "{} changed, {} removed; embedded {}. The index holds {} from {} in .basalt/index.db.",
-            plural(report.changed, "file"),
-            report.removed,
-            plural(report.embedded, "passage"),
-            plural(report.passages, "passage"),
-            plural(report.files_read, "file")
-        )
-    };
-    if !report.skipped.is_empty() {
-        let list = report
-            .skipped
-            .iter()
-            .map(|(file, reason)| format!("{file} ({reason})"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        line.push_str(&format!(
-            " Skipped {}: {list}.",
-            plural(report.skipped.len(), "file")
-        ));
-    }
-    line
-}
-
-fn plural(count: usize, word: &str) -> String {
-    if count == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{count} {word}s")
     }
 }
 
@@ -435,6 +372,7 @@ fn print_hits(hits: &[CollectionHit], text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use basalt_rag::{Progress, SyncReport};
 
     #[test]
     fn summary_counts_and_lists_skipped_files_on_one_line() {

@@ -23,14 +23,17 @@ pub mod fuse;
 pub mod index;
 pub mod init;
 pub mod lock;
+pub mod mcp;
 pub mod multi;
 pub mod pdf;
 pub mod plan;
+pub mod progress;
 pub mod query;
 pub mod registry;
 pub mod scan;
 #[allow(unsafe_code)]
 pub mod sqlite_ext;
+pub mod summary;
 pub mod sync;
 pub mod vectors;
 

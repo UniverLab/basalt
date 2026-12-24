@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::embed::Embedder;
+use crate::embed::EmbedderSource;
 use crate::error::{Error, Result};
 use crate::freshness::{refresh, Freshness};
 use crate::fuse::{rrf, RRF_K};
@@ -44,9 +44,6 @@ impl Answer {
     }
 }
 
-/// Loads the embedder of the collection at a root. Called only when a search needs it.
-pub type Loader<'a> = dyn FnMut(&Path, &mut dyn FnMut(Progress)) -> Result<Box<dyn Embedder>> + 'a;
-
 /// Searches each `(name, folder)` of `selection` and merges the results by reciprocal rank
 /// fusion, so the raw scores of different indexes are never compared. Each collection
 /// contributes at most `limit` passages; the merged answer has at most `limit`.
@@ -60,7 +57,7 @@ pub fn search(
     limit: usize,
     no_sync: bool,
     progress: &mut dyn FnMut(Progress),
-    load: &mut Loader<'_>,
+    source: &mut dyn EmbedderSource,
 ) -> Result<Answer> {
     if query::match_expression(text).is_none() {
         return Err(Error::EmptyQuery);
@@ -68,7 +65,7 @@ pub fn search(
     let mut answer = Answer::default();
     let mut groups: Vec<Vec<CollectionHit>> = Vec::new();
     for (name, folder) in selection {
-        match search_one(folder, text, mode, limit, no_sync, progress, load) {
+        match search_one(folder, text, mode, limit, no_sync, progress, source) {
             Ok((hits, fresh)) => {
                 answer.freshness.push((name.clone(), fresh));
                 groups.push(
@@ -95,7 +92,7 @@ fn search_one(
     limit: usize,
     no_sync: bool,
     progress: &mut dyn FnMut(Progress),
-    load: &mut Loader<'_>,
+    source: &mut dyn EmbedderSource,
 ) -> Result<(Vec<Hit>, Freshness)> {
     if !root.is_dir() {
         return Err(Error::Io {
@@ -103,13 +100,13 @@ fn search_one(
             source: std::io::Error::from(std::io::ErrorKind::NotFound),
         });
     }
-    let fresh = refresh(root, progress, no_sync, |events| load(root, events))?;
+    let fresh = refresh(root, progress, no_sync, source)?;
     let hits = if mode == Mode::Words {
         query(root, text, mode, limit, None)?
     } else {
         verify_model(root)?;
-        let mut embedder = load(root, progress)?;
-        query(root, text, mode, limit, Some(embedder.as_mut()))?
+        let embedder = source.embedder(root, progress)?;
+        query(root, text, mode, limit, Some(embedder))?
     };
     Ok((hits, fresh))
 }
@@ -179,7 +176,9 @@ pub fn problem_error_json(problem: &Problem) -> Value {
     })
 }
 
-fn collection_hit_json(item: &CollectionHit) -> Value {
+/// One result of the `--json` document: the passage fields and its `collection`.
+#[must_use]
+pub fn collection_hit_json(item: &CollectionHit) -> Value {
     let mut value = hit_json(&item.hit);
     if let Value::Object(map) = &mut value {
         map.insert("collection".to_owned(), json!(item.collection));

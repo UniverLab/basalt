@@ -81,6 +81,52 @@ pub fn load(
     onnx::OnnxEmbedder::new(&files.model, &files.tokenizer)
 }
 
+/// Gives the embedder a search or a sync needs, for the collection at `root`. The
+/// returned embedder lives as long as the source is kept or until the next call.
+pub trait EmbedderSource {
+    /// The embedder for the model that `basalt.toml` of `root` names.
+    fn embedder(
+        &mut self,
+        root: &Path,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<&mut dyn Embedder>;
+}
+
+/// Loads the embedder of `root` from the Basalt home folder, on every call. The command
+/// line uses it: one process, one load.
+#[derive(Default)]
+pub struct FreshLoader {
+    held: Option<Box<dyn Embedder + Send>>,
+}
+
+impl EmbedderSource for FreshLoader {
+    fn embedder(
+        &mut self,
+        root: &Path,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<&mut dyn Embedder> {
+        let loaded = load_for_collection(root, progress)?;
+        Ok(self.held.insert(loaded).as_mut())
+    }
+}
+
+/// Loads the embedder that the `basalt.toml` of `root` names, fetching its files into the
+/// Basalt home folder first.
+pub fn load_for_collection(
+    root: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Box<dyn Embedder + Send>> {
+    let model = crate::config::load(root)?.model;
+    let embedder = load(
+        &default_home()?,
+        &root.join(crate::config::CONFIG_FILE),
+        &model,
+        &fetch::HttpFetcher,
+        progress,
+    )?;
+    Ok(Box::new(embedder))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
