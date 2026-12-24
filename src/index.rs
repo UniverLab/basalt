@@ -1,10 +1,13 @@
 //! The index: one SQLite file, `.basalt/index.db`, with FTS5 word search and
-//! `sqlite-vec` vector search.
+//! `sqlite-vec` vector search, plus the file records that let `sync` skip what did not change.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
 
 use crate::chunk::Passage;
 use crate::error::{Error, Result};
@@ -14,14 +17,35 @@ use crate::vectors;
 /// File name of the index inside `.basalt/`.
 pub const INDEX_FILE: &str = "index.db";
 
+/// Layout version of the index. Version 2 keeps file records and cached vectors; an index
+/// with any other version is rebuilt by `sync`.
+pub const SCHEMA_VERSION: &str = "2";
+
+/// How long a connection waits for a lock held by another process before it fails.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 const SCHEMA: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
     file UNINDEXED,
     heading_path,
     start_line UNINDEXED,
     end_line UNINDEXED,
     text,
+    text_hash UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
-)";
+);
+CREATE TABLE IF NOT EXISTS files (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    skipped TEXT
+);
+CREATE TABLE IF NOT EXISTS embeddings (
+    text_hash TEXT NOT NULL,
+    model TEXT NOT NULL,
+    vector BLOB NOT NULL,
+    PRIMARY KEY (text_hash, model)
+);";
 
 /// One stored passage, with the file it came from (relative to the collection root).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +61,32 @@ pub struct Found {
     pub entry: Entry,
 }
 
+/// What the index knows about one file: the metadata it had when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRecord {
+    /// Path relative to the collection root.
+    pub path: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+    /// SHA-256 of the content, in hex; empty when the file could not be read.
+    pub sha256: String,
+    /// Why the file has no passages, when it was read and skipped.
+    pub skipped: Option<String>,
+}
+
+/// One sync's writes, applied in a single transaction by [`Index::commit`].
+#[derive(Debug, Default)]
+pub struct Commit {
+    /// Files whose passages, vectors and record are removed first.
+    pub drop_files: Vec<String>,
+    /// New passages, each with the hash of its text. Vectors come from the cache.
+    pub passages: Vec<(Entry, String)>,
+    /// Records written after the passages.
+    pub files: Vec<FileRecord>,
+    /// Model that made the vectors; recorded in the index.
+    pub model: String,
+}
+
 /// An open index connection.
 pub struct Index {
     conn: Connection,
@@ -46,6 +96,12 @@ pub struct Index {
 #[must_use]
 pub fn index_path(root: &Path) -> PathBuf {
     root.join(INDEX_DIR).join(INDEX_FILE)
+}
+
+/// SHA-256 of `bytes`, in lowercase hex.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 impl Index {
@@ -58,18 +114,42 @@ impl Index {
         })?;
         crate::sqlite_ext::register_extension();
         let conn = Connection::open(index_path(root))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch(SCHEMA)?;
         vectors::create_tables(&conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
+            params![SCHEMA_VERSION],
+        )?;
         Ok(Self { conn })
     }
 
-    /// Opens an index that `sync` has already built; fails when there is none.
+    /// Opens the index for `sync`. An index of another layout is deleted first: it is a
+    /// copy of the folder, so the next build recreates it.
+    pub fn open_for_sync(root: &Path) -> Result<Self> {
+        let path = index_path(root);
+        if path.is_file() && !is_current(&path) {
+            fs::remove_file(&path).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Self::open(root)
+    }
+
+    /// Opens an index that `sync` has already built; fails when there is none, or when
+    /// it was built in an older layout.
     pub fn open_existing(root: &Path) -> Result<Self> {
         if !index_path(root).is_file() {
             return Err(Error::Db(format!(
                 "there is no index yet at {}",
                 index_path(root).display()
             )));
+        }
+        if !is_current(&index_path(root)) {
+            return Err(Error::Db(
+                "index format is older; run basalt-rag sync".to_owned(),
+            ));
         }
         Self::open(root)
     }
@@ -92,16 +172,88 @@ impl Index {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM passage_vectors", [])?;
         tx.execute("DELETE FROM passages", [])?;
+        tx.execute("DELETE FROM files", [])?;
         for (entry, vector) in entries.iter().zip(vectors) {
-            insert_passage(&tx, entry)?;
+            let hash = sha256_hex(entry.passage.text.as_bytes());
+            insert_passage(&tx, entry, &hash)?;
+            let bytes = vectors::encode(vector);
             tx.execute(
                 "INSERT INTO passage_vectors (rowid, embedding) VALUES (?1, ?2)",
-                params![tx.last_insert_rowid(), vectors::encode(vector)],
+                params![tx.last_insert_rowid(), bytes],
             )?;
+            store_vector(&tx, &hash, model, &bytes)?;
         }
         vectors::set_model(&tx, model)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Applies one sync: drops the files named, adds their passages with the cached
+    /// vectors, writes the file records and the model. One transaction, so a failure
+    /// leaves the previous index as it was. Every passage needs its vector cached first.
+    pub fn commit(&mut self, commit: &Commit) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for file in &commit.drop_files {
+            drop_file(&tx, file)?;
+        }
+        for (entry, hash) in &commit.passages {
+            insert_with_vector(&tx, entry, hash, &commit.model)?;
+        }
+        for record in &commit.files {
+            upsert_file(&tx, record)?;
+        }
+        vectors::set_model(&tx, &commit.model)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores vectors for passage texts, keyed by the hash of each text, so that a passage
+    /// seen again (after a rename, or after an interrupted sync) is not embedded again.
+    pub fn store_vectors(&mut self, model: &str, items: &[(&str, &[f32])]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (hash, vector) in items {
+            store_vector(&tx, hash, model, &vectors::encode(vector))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Hashes of the passage texts that already have a vector for `model`.
+    pub fn cached_hashes(&self, model: &str) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT text_hash FROM embeddings WHERE model = ?1")?;
+        let hashes = stmt
+            .query_map(params![model], |row| row.get(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        Ok(hashes)
+    }
+
+    /// Every file record, as the last sync left them.
+    pub fn file_rows(&self) -> Result<Vec<FileRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, size, mtime_ns, sha256, skipped FROM files ORDER BY path")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(FileRecord {
+                    path: row.get(0)?,
+                    size: row.get(1)?,
+                    mtime_ns: row.get(2)?,
+                    sha256: row.get(3)?,
+                    skipped: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Number of passages stored.
+    pub fn passage_count(&self) -> Result<usize> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM passages", [], |row| row.get(0))?;
+        usize::try_from(count).map_err(|_| Error::Db("a negative passage count".to_owned()))
     }
 
     /// Passages matching an FTS5 expression, best match first, at most `limit`.
@@ -150,16 +302,99 @@ impl Index {
     }
 }
 
-fn insert_passage(tx: &rusqlite::Transaction<'_>, entry: &Entry) -> Result<()> {
+/// Whether the index file at `path` has the layout this build writes.
+fn is_current(path: &Path) -> bool {
+    let Ok(conn) = Connection::open(path) else {
+        return false;
+    };
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    version.as_deref() == Some(SCHEMA_VERSION)
+}
+
+fn store_vector(tx: &Transaction<'_>, hash: &str, model: &str, bytes: &[u8]) -> Result<()> {
     tx.execute(
-        "INSERT INTO passages (file, heading_path, start_line, end_line, text)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR REPLACE INTO embeddings (text_hash, model, vector) VALUES (?1, ?2, ?3)",
+        params![hash, model, bytes],
+    )?;
+    Ok(())
+}
+
+/// Removes a file's passages, their vectors and its record.
+fn drop_file(tx: &Transaction<'_>, file: &str) -> Result<()> {
+    let ids: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT rowid FROM passages WHERE file = ?1")?;
+        let ids = stmt
+            .query_map(params![file], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids
+    };
+    for id in ids {
+        tx.execute("DELETE FROM passage_vectors WHERE rowid = ?1", params![id])?;
+    }
+    tx.execute("DELETE FROM passages WHERE file = ?1", params![file])?;
+    tx.execute("DELETE FROM files WHERE path = ?1", params![file])?;
+    Ok(())
+}
+
+fn upsert_file(tx: &Transaction<'_>, record: &FileRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO files (path, size, mtime_ns, sha256, skipped) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns,
+             sha256 = excluded.sha256, skipped = excluded.skipped",
+        params![
+            record.path,
+            record.size,
+            record.mtime_ns,
+            record.sha256,
+            record.skipped
+        ],
+    )?;
+    Ok(())
+}
+
+/// Adds a passage and its vector, which must already be in the cache.
+fn insert_with_vector(tx: &Transaction<'_>, entry: &Entry, hash: &str, model: &str) -> Result<()> {
+    insert_passage(tx, entry, hash)?;
+    let id = tx.last_insert_rowid();
+    let bytes: Vec<u8> = tx
+        .query_row(
+            "SELECT vector FROM embeddings WHERE text_hash = ?1 AND model = ?2",
+            params![hash, model],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            Error::Internal(format!(
+                "no vector is cached for a passage of {}",
+                entry.file
+            ))
+        })?;
+    tx.execute(
+        "INSERT INTO passage_vectors (rowid, embedding) VALUES (?1, ?2)",
+        params![id, bytes],
+    )?;
+    Ok(())
+}
+
+fn insert_passage(tx: &Transaction<'_>, entry: &Entry, hash: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO passages (file, heading_path, start_line, end_line, text, text_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             entry.file,
             entry.passage.heading_path,
             to_i64(entry.passage.start_line)?,
             to_i64(entry.passage.end_line)?,
             entry.passage.text,
+            hash,
         ],
     )?;
     Ok(())

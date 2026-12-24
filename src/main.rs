@@ -16,11 +16,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use basalt_rag::embed::{self, fetch::HttpFetcher};
+use std::path::Path;
+
+use basalt_rag::embed::{self, fetch::HttpFetcher, Embedder};
 use basalt_rag::query::verify_model;
 use basalt_rag::{
-    collection_root, config, error_json, init, query, sync, to_json, Error, Hit, InitOutcome, Mode,
-    Progress, Result, SyncReport,
+    collection_root, config, error_json, init, query, refresh, sync, to_json, Error, Freshness,
+    Hit, InitOutcome, Mode, Progress, Result, SyncReport,
 };
 use clap::{Parser, Subcommand};
 
@@ -42,7 +44,7 @@ enum Command {
         /// Folder to start in (default: the current folder)
         path: Option<PathBuf>,
     },
-    /// Read the Markdown and text files of the collection and rebuild the index
+    /// Read the Markdown and text files of the collection and bring the index up to date
     Sync,
     /// Print the passages that contain these words
     Query {
@@ -58,6 +60,9 @@ enum Command {
         /// words, meaning, or hybrid (both, merged)
         #[arg(long, default_value = "hybrid", value_parser = str::parse::<Mode>)]
         mode: Mode,
+        /// Answer from the index as it is, without checking for changed files first
+        #[arg(long)]
+        no_sync: bool,
     },
 }
 
@@ -94,7 +99,8 @@ fn run(command: Command) -> Result<()> {
             json,
             limit,
             mode,
-        } => cmd_query(&words.join(" "), json, limit, mode),
+            no_sync,
+        } => cmd_query(&words.join(" "), json, limit, mode, no_sync),
     }
 }
 
@@ -131,29 +137,61 @@ fn cmd_sync() -> Result<()> {
     Ok(())
 }
 
-fn cmd_query(text: &str, json: bool, limit: usize, mode: Mode) -> Result<()> {
+fn cmd_query(text: &str, json: bool, limit: usize, mode: Mode, no_sync: bool) -> Result<()> {
     let root = collection_root(&cwd()?)?;
+    let mut printer = ProgressPrinter::default();
+    let fresh = refresh(
+        &root,
+        &mut |event| printer.print(&event),
+        no_sync,
+        |progress| load_embedder(&root, progress),
+    )?;
+    print_freshness(&fresh);
     let hits = if mode == Mode::Words {
         query(&root, text, mode, limit, None)?
     } else {
         verify_model(&root)?;
-        let model = config::load(&root)?.model;
-        let mut progress = ProgressPrinter::default();
-        let mut embedder = embed::load(
-            &embed::default_home()?,
-            &root.join(config::CONFIG_FILE),
-            &model,
-            &HttpFetcher,
-            &mut |event| progress.print(&event),
-        )?;
-        query(&root, text, mode, limit, Some(&mut embedder))?
+        let mut embedder = load_embedder(&root, &mut |event| printer.print(&event))?;
+        query(&root, text, mode, limit, Some(embedder.as_mut()))?
     };
     if json {
-        println!("{}", to_json(text, mode, &hits));
+        println!("{}", to_json(text, mode, &hits, fresh.pending));
     } else {
         print_hits(&hits, text);
     }
     Ok(())
+}
+
+/// The embedding model that `basalt.toml` names, loaded from the Basalt home folder.
+fn load_embedder(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Box<dyn Embedder>> {
+    let model = config::load(root)?.model;
+    let embedder = embed::load(
+        &embed::default_home()?,
+        &root.join(config::CONFIG_FILE),
+        &model,
+        &HttpFetcher,
+        progress,
+    )?;
+    Ok(Box::new(embedder))
+}
+
+/// Tells on stderr what the freshness check did, so the answer on stdout stays clean.
+fn print_freshness(fresh: &Freshness) {
+    if fresh.synced > 0 {
+        eprintln!(
+            "Synced {} changed {} before answering.",
+            fresh.synced,
+            if fresh.synced == 1 { "file" } else { "files" }
+        );
+    } else if fresh.busy {
+        eprintln!("Another sync is running in this collection, so the answer comes from the index as it is.");
+    } else if fresh.pending > 0 {
+        eprintln!(
+            "{} changed {} not in the index yet; the answer comes from the index as it is. Run `basalt-rag sync` to update them.",
+            fresh.pending,
+            if fresh.pending == 1 { "file is" } else { "files are" }
+        );
+    }
 }
 
 /// Prints progress to stderr: each download once, and embedding every 5 per cent.
@@ -186,13 +224,23 @@ impl ProgressPrinter {
     }
 }
 
-/// One line: what was read, stored and skipped.
+/// One line: what changed, what was embedded, what the index holds, and what was skipped.
 fn sync_summary(report: &SyncReport) -> String {
-    let mut line = format!(
-        "Read {}, stored {} in .basalt/index.db.",
-        plural(report.files_read, "file"),
-        plural(report.passages, "passage")
-    );
+    let mut line = if report.changed == 0 && report.removed == 0 {
+        format!(
+            "No file changed since the last sync, so nothing was embedded. The index holds {} in .basalt/index.db.",
+            plural(report.passages, "passage")
+        )
+    } else {
+        format!(
+            "{} changed, {} removed; embedded {}. The index holds {} from {} in .basalt/index.db.",
+            plural(report.changed, "file"),
+            report.removed,
+            plural(report.embedded, "passage"),
+            plural(report.passages, "passage"),
+            plural(report.files_read, "file")
+        )
+    };
     if !report.skipped.is_empty() {
         let list = report
             .skipped
@@ -248,6 +296,9 @@ mod tests {
         let report = SyncReport {
             files_read: 2,
             passages: 3,
+            embedded: 3,
+            changed: 2,
+            removed: 0,
             skipped: vec![
                 ("pic.png".to_owned(), "unsupported type".to_owned()),
                 ("empty.txt".to_owned(), "empty".to_owned()),
@@ -255,7 +306,14 @@ mod tests {
         };
         let line = sync_summary(&report);
         assert_eq!(line.lines().count(), 1, "summary: {line}");
-        assert!(line.contains("Read 2 files, stored 3 passages"), "{line}");
+        assert!(
+            line.contains("2 files changed, 0 removed; embedded 3 passages."),
+            "{line}"
+        );
+        assert!(
+            line.contains("The index holds 3 passages from 2 files"),
+            "{line}"
+        );
         assert!(line.contains("pic.png (unsupported type)"), "{line}");
         assert!(line.contains("empty.txt (empty)"), "{line}");
     }
@@ -265,11 +323,27 @@ mod tests {
         let report = SyncReport {
             files_read: 1,
             passages: 1,
+            changed: 1,
+            embedded: 1,
             skipped: Vec::new(),
+            ..SyncReport::default()
         };
         assert_eq!(
             sync_summary(&report),
-            "Read 1 file, stored 1 passage in .basalt/index.db."
+            "1 file changed, 0 removed; embedded 1 passage. The index holds 1 passage from 1 file in .basalt/index.db."
+        );
+    }
+
+    #[test]
+    fn a_sync_with_no_changes_says_it_embedded_nothing() {
+        let report = SyncReport {
+            files_read: 4,
+            passages: 12,
+            ..SyncReport::default()
+        };
+        assert_eq!(
+            sync_summary(&report),
+            "No file changed since the last sync, so nothing was embedded. The index holds 12 passages in .basalt/index.db."
         );
     }
 
@@ -330,9 +404,9 @@ mod tests {
     #[test]
     fn summary_lists_skips_with_a_plural_count() {
         let report = SyncReport {
-            files_read: 0,
-            passages: 0,
+            changed: 1,
             skipped: vec![("a.md".to_owned(), "empty".to_owned())],
+            ..SyncReport::default()
         };
         assert!(sync_summary(&report).ends_with("Skipped 1 file: a.md (empty)."));
     }

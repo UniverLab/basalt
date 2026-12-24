@@ -1,34 +1,47 @@
-//! `sync`: read the folder, split its files into passages, rebuild the index.
+//! `sync`: bring the index up to date with the folder. Files whose size and time did not
+//! change are not read; a file that was read but has the same content only gets its
+//! record refreshed; passages already embedded for the model are never embedded again.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-
-use walkdir::{DirEntry, WalkDir};
-
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::chunk::{chunk_markdown, chunk_text, Passage};
+use crate::chunk::{chunk_markdown, chunk_text};
 use crate::config::{self, Config};
 use crate::embed::{self, fetch::HttpFetcher, Embedder};
-use crate::error::Result;
-use crate::index::{Entry, Index};
+use crate::error::{Error, Result};
+use crate::index::{self, Commit, Entry, FileRecord, Index};
+use crate::lock::SyncLock;
 use crate::plan::Limits;
+use crate::scan::{self, Candidate};
 use crate::Progress;
 
-/// Passages per call to the embedder; progress is reported after each.
+/// Passages per call to the embedder; each batch is stored before the next starts.
 const EMBED_BATCH: usize = 16;
 
-/// What a sync read, stored and skipped.
+/// How long a sync waits for another sync of the same collection to finish.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// What a sync read, stored, embedded and skipped.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
+    /// Files indexed after the sync, skipped ones excluded.
     pub files_read: usize,
+    /// Passages in the index after the sync.
     pub passages: usize,
+    /// Passages that needed a new vector in this sync.
+    pub embedded: usize,
+    /// Files that were added or whose content changed.
+    pub changed: usize,
+    /// Files that left the index because they were deleted or are no longer part of it.
+    pub removed: usize,
     /// Relative path and reason, for every file that was not indexed.
     pub skipped: Vec<(String, String)>,
 }
 
-/// Reads every Markdown and plain text file under `root`, embeds each passage and
-/// rebuilds the index. The model is loaded before the index is touched, so a missing
+/// Reads every Markdown and plain text file under `root`, embeds what is new and brings
+/// the index up to date. The model is loaded before the index is touched, so a missing
 /// model leaves the previous index usable.
 pub fn sync(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<SyncReport> {
     let config = config::load(root)?;
@@ -49,42 +62,259 @@ pub fn sync_with(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
-    let config = config::load(root)?;
-    let mut report = SyncReport::default();
-    let mut entries = Vec::new();
-    for item in walk(root) {
-        match item {
-            Ok(path) => index_file(root, &path, &config, &mut report, &mut entries)?,
-            Err((path, reason)) => report.skipped.push((relative(root, &path), reason)),
-        }
-    }
-    let texts: Vec<&str> = entries.iter().map(|e| e.passage.text.as_str()).collect();
-    let vectors = embed_all(embedder, &texts, progress)?;
-    let mut index = Index::open(root)?;
-    index.replace_all(&entries, &vectors, embedder.model_id())?;
-    report.passages = entries.len();
-    Ok(report)
+    let _lock = SyncLock::acquire(root, LOCK_WAIT)?.ok_or(Error::Busy)?;
+    sync_locked(root, embedder, progress)
 }
 
-/// Embeds every text in batches, reporting progress and an estimate of the time left.
-fn embed_all(
+/// The work of a sync, for a caller that already holds the [`SyncLock`].
+pub fn sync_locked(
+    root: &Path,
     embedder: &mut dyn Embedder,
-    texts: &[&str],
     progress: &mut dyn FnMut(Progress),
-) -> Result<Vec<Vec<f32>>> {
-    let total = texts.len();
+) -> Result<SyncReport> {
+    let config = config::load(root)?;
+    let (candidates, mut skipped) = scan::scan(root, &config);
+    let mut index = Index::open_for_sync(root)?;
+    let model = embedder.model_id().to_owned();
+    // A different model means every vector is stale, so every file is read again.
+    let rebuild = index.stored_model()?.as_deref() != Some(model.as_str());
+    let stored: HashMap<String, FileRecord> = index
+        .file_rows()?
+        .into_iter()
+        .map(|record| (record.path.clone(), record))
+        .collect();
+    let plan = decide(&candidates, &stored, rebuild, &mut skipped)?;
+    let passages = chunk_changed(&plan.changed, &config)?;
+    let embedded = embed_missing(&mut index, embedder, &passages, &model, progress)?;
+    let commit = plan.commit(passages, &model);
+    index.commit(&commit)?;
+    Ok(SyncReport {
+        files_read: plan.indexed,
+        passages: index.passage_count()?,
+        embedded,
+        changed: plan.changed.len(),
+        removed: plan.removed.len(),
+        skipped,
+    })
+}
+
+/// What a sync found, file by file, before anything is written.
+#[derive(Debug, Default)]
+struct Plan {
+    /// Files to re-chunk: new, edited, or the whole folder after a model change. The text
+    /// is `None` when the file was read and skipped (empty or not UTF-8).
+    changed: Vec<(FileRecord, Option<String>)>,
+    /// Files with the same content whose size or time changed: only the record is written.
+    refreshed: Vec<FileRecord>,
+    /// Files that were indexed and are gone or no longer part of the collection.
+    removed: Vec<String>,
+    /// Files that are indexed after this sync.
+    indexed: usize,
+}
+
+impl Plan {
+    fn commit(&self, passages: Vec<(Entry, String)>, model: &str) -> Commit {
+        let drop_files = self
+            .removed
+            .iter()
+            .cloned()
+            .chain(self.changed.iter().map(|(record, _)| record.path.clone()))
+            .collect();
+        let files = self
+            .changed
+            .iter()
+            .map(|(record, _)| record.clone())
+            .chain(self.refreshed.iter().cloned())
+            .collect();
+        Commit {
+            drop_files,
+            passages,
+            files,
+            model: model.to_owned(),
+        }
+    }
+}
+
+/// Compares the folder with the index. Only files whose size or time differ from the
+/// record are read; of those, a file whose content hash is unchanged is only refreshed.
+fn decide(
+    candidates: &[Candidate],
+    stored: &HashMap<String, FileRecord>,
+    rebuild: bool,
+    skipped: &mut Vec<(String, String)>,
+) -> Result<Plan> {
+    let present: HashSet<&str> = candidates.iter().map(|c| c.rel.as_str()).collect();
+    let mut plan = Plan {
+        removed: stored
+            .keys()
+            .filter(|path| !present.contains(path.as_str()))
+            .cloned()
+            .collect(),
+        ..Plan::default()
+    };
+    plan.removed.sort();
+    for candidate in candidates {
+        let row = stored.get(&candidate.rel);
+        match row {
+            Some(row) if !rebuild && same_stat(row, candidate) => {
+                if let Some(reason) = &row.skipped {
+                    skipped.push((candidate.rel.clone(), reason.clone()));
+                } else {
+                    plan.indexed += 1;
+                }
+            }
+            _ => read_candidate(candidate, row, rebuild, &mut plan, skipped)?,
+        }
+    }
+    Ok(plan)
+}
+
+fn same_stat(row: &FileRecord, candidate: &Candidate) -> bool {
+    row.size == candidate.size && row.mtime_ns == candidate.mtime_ns
+}
+
+/// Reads one file whose metadata differs from its record and sorts it into the plan.
+fn read_candidate(
+    candidate: &Candidate,
+    row: Option<&FileRecord>,
+    rebuild: bool,
+    plan: &mut Plan,
+    skipped: &mut Vec<(String, String)>,
+) -> Result<()> {
+    let bytes = match fs::read(&candidate.path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let reason = format!("unreadable: {err}");
+            skipped.push((candidate.rel.clone(), reason.clone()));
+            let record = record_for(candidate, String::new(), Some(reason));
+            plan.changed.push((record, None));
+            return Ok(());
+        }
+    };
+    let hash = index::sha256_hex(&bytes);
+    let same_content = row.is_some_and(|row| row.sha256 == hash && row.skipped.is_none());
+    match text_of(&bytes) {
+        Err(reason) => {
+            skipped.push((candidate.rel.clone(), reason.to_owned()));
+            let record = record_for(candidate, hash, Some(reason.to_owned()));
+            plan.changed.push((record, None));
+        }
+        Ok(_) if same_content && !rebuild => {
+            plan.refreshed.push(record_for(candidate, hash, None));
+            plan.indexed += 1;
+        }
+        Ok(text) => {
+            plan.changed
+                .push((record_for(candidate, hash, None), Some(text)));
+            plan.indexed += 1;
+        }
+    }
+    Ok(())
+}
+
+fn record_for(candidate: &Candidate, sha256: String, skipped: Option<String>) -> FileRecord {
+    FileRecord {
+        path: candidate.rel.clone(),
+        size: candidate.size,
+        mtime_ns: candidate.mtime_ns,
+        sha256,
+        skipped,
+    }
+}
+
+/// The text of a file, or the reason it cannot be indexed.
+fn text_of(bytes: &[u8]) -> std::result::Result<String, &'static str> {
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| "not UTF-8")?;
+    if text.trim().is_empty() {
+        return Err("empty");
+    }
+    Ok(text)
+}
+
+/// Splits every changed file into passages, each with the hash of its text.
+fn chunk_changed(
+    changed: &[(FileRecord, Option<String>)],
+    config: &Config,
+) -> Result<Vec<(Entry, String)>> {
+    let limits = Limits {
+        max_chars: config.max_passage_chars,
+        overlap_chars: config.overlap_chars,
+    };
+    let mut passages = Vec::new();
+    for (record, text) in changed {
+        let Some(text) = text else { continue };
+        let markdown = scan::kind_of(Path::new(&record.path)) == Some(true);
+        let parts = if markdown {
+            chunk_markdown(text, &limits)?
+        } else {
+            chunk_text(text, &limits)?
+        };
+        for part in parts {
+            let hash = index::sha256_hex(part.text.as_bytes());
+            let entry = Entry {
+                file: record.path.clone(),
+                passage: part,
+            };
+            passages.push((entry, hash));
+        }
+    }
+    Ok(passages)
+}
+
+/// Embeds the texts that have no vector for `model` yet, storing each batch as it is done.
+/// Returns how many were embedded.
+fn embed_missing(
+    index: &mut Index,
+    embedder: &mut dyn Embedder,
+    passages: &[(Entry, String)],
+    model: &str,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<usize> {
+    let cached = index.cached_hashes(model)?;
+    let mut queued = HashSet::new();
+    let missing: Vec<(&str, &str)> = passages
+        .iter()
+        .filter(|(_, hash)| !cached.contains(hash) && queued.insert(hash.as_str()))
+        .map(|(entry, hash)| (hash.as_str(), entry.passage.text.as_str()))
+        .collect();
+    embed_batches(index, embedder, &missing, model, progress)?;
+    Ok(missing.len())
+}
+
+fn embed_batches(
+    index: &mut Index,
+    embedder: &mut dyn Embedder,
+    missing: &[(&str, &str)],
+    model: &str,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
+    let total = missing.len();
     let started = Instant::now();
-    let mut vectors = Vec::with_capacity(total);
-    for batch in texts.chunks(EMBED_BATCH) {
-        vectors.extend(embedder.embed_passages(batch)?);
-        let done = vectors.len();
+    let mut done = 0;
+    for batch in missing.chunks(EMBED_BATCH) {
+        let texts: Vec<&str> = batch.iter().map(|(_, text)| *text).collect();
+        let vectors = embedder.embed_passages(&texts)?;
+        if vectors.len() != batch.len() {
+            return Err(Error::Internal(format!(
+                "the model returned {} vectors for {} passages",
+                vectors.len(),
+                batch.len()
+            )));
+        }
+        let items: Vec<(&str, &[f32])> = batch
+            .iter()
+            .zip(&vectors)
+            .map(|((hash, _), vector)| (*hash, vector.as_slice()))
+            .collect();
+        index.store_vectors(model, &items)?;
+        done += batch.len();
         progress(Progress::Embed {
             done,
             total,
             eta_secs: eta(started.elapsed(), done, total),
         });
     }
-    Ok(vectors)
+    Ok(())
 }
 
 /// Seconds left, estimated from the average time per passage so far.
@@ -103,105 +333,6 @@ pub fn eta(elapsed: Duration, done: usize, total: usize) -> Option<u64> {
     u64::try_from(seconds).ok()
 }
 
-/// Files under `root` in a stable order; dot-folders such as `.basalt` are skipped.
-/// Errors carry the path and the reason.
-fn walk(root: &Path) -> Vec<std::result::Result<PathBuf, (PathBuf, String)>> {
-    let mut items = Vec::new();
-    let walker = WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| !is_hidden_dir(entry));
-    for entry in walker {
-        match entry {
-            Ok(entry) if entry.file_type().is_file() => items.push(Ok(entry.into_path())),
-            Ok(_) => {}
-            Err(err) => {
-                let path = err.path().unwrap_or(root).to_path_buf();
-                items.push(Err((path, format!("unreadable: {err}"))));
-            }
-        }
-    }
-    items
-}
-
-fn is_hidden_dir(entry: &DirEntry) -> bool {
-    entry.depth() > 0
-        && entry.file_type().is_dir()
-        && entry.file_name().to_string_lossy().starts_with('.')
-}
-
-fn index_file(
-    root: &Path,
-    path: &Path,
-    config: &Config,
-    report: &mut SyncReport,
-    entries: &mut Vec<Entry>,
-) -> Result<()> {
-    let file = relative(root, path);
-    let markdown = match kind_of(path) {
-        Some(markdown) => markdown,
-        None => {
-            skip(report, file, "unsupported type");
-            return Ok(());
-        }
-    };
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            skip(report, file, &format!("unreadable: {err}"));
-            return Ok(());
-        }
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        skip(report, file, "not UTF-8");
-        return Ok(());
-    };
-    if text.trim().is_empty() {
-        skip(report, file, "empty");
-        return Ok(());
-    }
-    let limits = Limits {
-        max_chars: config.max_passage_chars,
-        overlap_chars: config.overlap_chars,
-    };
-    let passages: Vec<Passage> = if markdown {
-        chunk_markdown(&text, &limits)?
-    } else {
-        chunk_text(&text, &limits)?
-    };
-    report.files_read += 1;
-    entries.extend(passages.into_iter().map(|passage| Entry {
-        file: file.clone(),
-        passage,
-    }));
-    Ok(())
-}
-
-/// `Some(true)` for Markdown, `Some(false)` for plain text, `None` for anything else.
-fn kind_of(path: &Path) -> Option<bool> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
-        "md" => Some(true),
-        "txt" => Some(false),
-        _ => None,
-    }
-}
-
-fn skip(report: &mut SyncReport, file: String, reason: &str) {
-    report.skipped.push((file, reason.to_owned()));
-}
-
-/// Path relative to the collection root, with `/` separators.
-#[must_use]
-pub fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +342,12 @@ mod tests {
         assert_eq!(eta(Duration::from_secs(10), 5, 25), Some(40));
         assert_eq!(eta(Duration::from_secs(10), 0, 25), None);
         assert_eq!(eta(Duration::from_secs(10), 25, 25), Some(0));
+    }
+
+    #[test]
+    fn empty_and_non_utf8_files_are_skipped_with_a_reason() {
+        assert_eq!(text_of(b"  \n"), Err("empty"));
+        assert_eq!(text_of(&[0xff, 0xfe]), Err("not UTF-8"));
+        assert_eq!(text_of(b"hello"), Ok("hello".to_owned()));
     }
 }

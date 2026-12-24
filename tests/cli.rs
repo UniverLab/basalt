@@ -122,7 +122,8 @@ fn query_json_has_version_and_results() {
     );
     assert!(output.status.success());
     let document: Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
-    assert_eq!(document["version"], 2);
+    assert_eq!(document["version"], 3);
+    assert_eq!(document["pending_files"], 0);
     assert_eq!(document["mode"], "words");
     assert_eq!(document["query"], "gearbox");
     let first = &document["results"][0];
@@ -138,7 +139,7 @@ fn query_json_error_is_json_on_stdout_with_code() {
     let output = run(dir.path(), &["query", "anything", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     let document: Value = serde_json::from_str(&stdout(&output)).expect("error is JSON on stdout");
-    assert_eq!(document["version"], 2);
+    assert_eq!(document["version"], 3);
     assert_eq!(document["error"]["code"], "no_collection");
     assert!(document["error"]["message"]
         .as_str()

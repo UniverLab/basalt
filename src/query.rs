@@ -12,7 +12,7 @@ use crate::fuse::{rrf, RRF_K};
 use crate::index::{Entry, Index};
 
 /// Version of the `--json` document. Bump it only when the shape changes.
-pub const JSON_VERSION: u64 = 2;
+pub const JSON_VERSION: u64 = 3;
 
 /// How many passages each search contributes to the fused ranking.
 const CANDIDATES: usize = 50;
@@ -168,13 +168,15 @@ fn found_by(mode: Mode, ranks: Ranks) -> Mode {
     }
 }
 
-/// The `--json` document for a successful query.
+/// The `--json` document for a successful query. `pending` is the number of changed
+/// files that are not in the index yet; it is zero after a sync.
 #[must_use]
-pub fn to_json(text: &str, mode: Mode, hits: &[Hit]) -> Value {
+pub fn to_json(text: &str, mode: Mode, hits: &[Hit], pending: usize) -> Value {
     json!({
         "version": JSON_VERSION,
         "query": text,
         "mode": mode.name(),
+        "pending_files": pending,
         "results": hits.iter().map(hit_json).collect::<Vec<_>>(),
     })
 }
@@ -227,6 +229,14 @@ mod tests {
         assert_eq!(found_by(Mode::Hybrid, both), Mode::Hybrid);
         assert_eq!(found_by(Mode::Hybrid, only_meaning), Mode::Meaning);
         assert_eq!(found_by(Mode::Words, both), Mode::Words);
+    }
+
+    #[test]
+    fn the_json_document_carries_the_pending_file_count() {
+        let value = to_json("gearbox", Mode::Words, &[], 3);
+        assert_eq!(value["version"], JSON_VERSION);
+        assert_eq!(value["pending_files"], 3);
+        assert_eq!(value["results"], serde_json::json!([]));
     }
 
     #[test]

@@ -19,9 +19,21 @@ This writes `basalt.toml` (the settings, with their defaults) and a `.basalt/` f
 basalt-rag sync
 ```
 
-The collection reads every `.md` and `.txt` file under its folder (dot-folders are skipped) and stores the passages in `.basalt/index.db`. It ends with one line: how many files were read, how many passages were stored, and which files were skipped and why.
+The collection reads the `.md` and `.txt` files under its folder and keeps their passages in `.basalt/index.db`. Only what changed is read again:
 
-`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. Every `sync` embeds all passages again. While they are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable.
+- A file is read again when its size or modification time changed. If its content is the same after all, nothing else happens.
+- A second `sync` with no changes embeds nothing and says so.
+- A renamed or moved file keeps its vectors: a passage whose text was already embedded for the model is never embedded twice.
+- A file you delete leaves the index on the next `sync`.
+- Hidden files and folders, `.git`, `node_modules`, `target` and `.basalt` are never indexed.
+- `.ragignore` at the collection root excludes files. It uses the same syntax as `.gitignore`, for example `drafts/` or `*.private.md`. A file that you add to it leaves the index on the next `sync`.
+- Files that git ignores are indexed unless `basalt.toml` sets `respect_gitignore = true`.
+
+`sync` ends with one line: how many files changed and were removed, how many passages were embedded, what the index holds, and which files were skipped and why.
+
+`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While new passages are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable. If you stop a `sync` part way, the next one carries on: the passages already embedded are kept. Changing `model` makes the next `sync` embed every passage again.
+
+Only one `sync` runs in a collection at a time. A second one waits about 10 seconds, then stops with a `busy` error.
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `max_passage_chars`.
 
@@ -32,7 +44,10 @@ basalt-rag query "calibration balance"
 basalt-rag query "calibracion" --limit 10
 basalt-rag query "how often to check the scale" --mode meaning
 basalt-rag query "calibracion" --mode words --json
+basalt-rag query "calibracion" --no-sync
 ```
+
+Before it answers, `query` looks for files that changed since the last `sync`. If up to 20 changed, it syncs them first and says so on stderr. If there are more, it answers from the index as it is and says how many files are waiting and that `basalt-rag sync` updates them. If another sync is running in the collection, `query` waits about 2 seconds and then answers from the index as it is. `--no-sync` skips the check. The check compares names, sizes and times; it reads no file that did not change, so a query over an unchanged folder adds no noticeable delay.
 
 `--mode` chooses the search:
 
@@ -42,17 +57,19 @@ basalt-rag query "calibracion" --mode words --json
 
 Each result shows its file (relative to the collection), its heading path, its lines and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
 
-Meaning and hybrid search need the model that `sync` used. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
+Meaning and hybrid search need the model that `sync` used. A query that has to sync changed files loads the model too, and downloads it if it is missing. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
 With `--json`, the output is one document:
 
 ```json
-{"version": 2, "query": "calibracion", "mode": "hybrid", "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}]}
+{"version": 3, "query": "calibracion", "mode": "hybrid", "pending_files": 0, "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}]}
 ```
+
+`pending_files` is the number of changed files that are still not in the index: zero after a sync, and zero with `--no-sync`, which does not check. When it is above zero, the results come from the index as it is.
 
 `found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `internal`. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
@@ -62,8 +79,11 @@ Exit codes: `0` success, `1` error, `2` wrong usage.
 max_passage_chars = 1600  # longest passage, in characters
 overlap_chars = 200       # characters repeated at the start of the next passage
 model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vectors
+respect_gitignore = false  # true also leaves out the files that .gitignore lists
 ```
 
-`max_passage_chars` must be above 0, and `overlap_chars` must be smaller than it. `model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. `query` reads the index only, so it does not check these settings, but meaning and hybrid search do compare `model` with the index (see above).
+`respect_gitignore` is `false` by default, so files that git ignores are indexed. Set it to `true` to leave them out as well.
+
+`max_passage_chars` must be above 0, and `overlap_chars` must be smaller than it. `model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `model` changed: it answers from the index, and meaning and hybrid search compare `model` with the index (see above).
 
 Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basalt.toml`.

@@ -73,8 +73,8 @@ fn hybrid_hits_report_both_ranks_and_the_json_names_the_mode() {
     assert_eq!(hits[0].found_by, Mode::Hybrid);
     assert_eq!(hits[0].ranks.words, Some(1));
     assert!(hits[0].ranks.meaning.is_some());
-    let document = to_json("gearbox", Mode::Hybrid, &hits);
-    assert_eq!(document["version"], 2);
+    let document = to_json("gearbox", Mode::Hybrid, &hits, 0);
+    assert_eq!(document["version"], 3);
     assert_eq!(document["mode"], "hybrid");
     assert_eq!(document["results"][0]["found_by"], "hybrid");
     assert_eq!(document["results"][0]["ranks"]["words"], 1);
@@ -134,7 +134,10 @@ fn progress_reports_every_batch_and_finishes_at_the_total() {
     let big: String = (0..40)
         .map(|n| format!("# Part {n}\n\nWords {n}.\n\n"))
         .collect();
-    let dir = collection(&[("big.md", big.as_str())]);
+    // A fresh folder: the first sync embeds everything, so every batch is reported.
+    let dir = TempDir::new().expect("temp dir");
+    basalt_rag::init(dir.path()).expect("init");
+    fs::write(dir.path().join("big.md"), &big).expect("note written");
     let mut events = Vec::new();
     sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |event| {
         events.push(event)

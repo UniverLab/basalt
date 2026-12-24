@@ -22,6 +22,9 @@ overlap_chars = 200
 
 # Model that makes the meaning vectors. Changing it makes query refuse until sync runs again.
 model = \"intfloat/multilingual-e5-small\"
+
+# Index files that .gitignore excludes too. false keeps them out; true indexes them.
+respect_gitignore = false
 ";
 
 /// Settings that change how the folder is split into passages.
@@ -32,6 +35,8 @@ pub struct Config {
     pub overlap_chars: usize,
     /// Name of the embedding model; see [`crate::embed::MODEL_ID`].
     pub model: String,
+    /// When true, files that git ignores (`.gitignore`, `.git/info/exclude`) are left out too.
+    pub respect_gitignore: bool,
 }
 
 impl Default for Config {
@@ -40,6 +45,7 @@ impl Default for Config {
             max_passage_chars: 1600,
             overlap_chars: 200,
             model: MODEL_ID.to_owned(),
+            respect_gitignore: false,
         }
     }
 }

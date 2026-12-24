@@ -25,6 +25,8 @@ pub enum Error {
     Network { message: String },
     /// A state the code cannot reach: a bug in Basalt. The message says what failed.
     Internal(String),
+    /// Another sync is running in this collection, and this one did not wait for it.
+    Busy,
     /// The index was built with another model than `basalt.toml` names.
     ModelMismatch {
         stored: Option<String>,
@@ -49,6 +51,7 @@ impl Error {
             Self::Network { .. } => "network",
             Self::ModelMismatch { .. } => "model_mismatch",
             Self::Internal(_) => "internal",
+            Self::Busy => "busy",
         }
     }
 }
@@ -83,6 +86,10 @@ impl fmt::Display for Error {
             Self::Internal(message) => write!(
                 f,
                 "Basalt hit an internal error: {message}. Please report it with the command you ran."
+            ),
+            Self::Busy => write!(
+                f,
+                "Another sync is running in this collection. Wait for it to finish, then run the command again."
             ),
             Self::ModelMismatch { stored, configured } => write!(
                 f,
