@@ -1,5 +1,5 @@
-# UniverLab's default cargo-deny policy (workflows/config/deny.toml) plus the one
-# exception Basalt needs, listed under [advisories].
+# UniverLab's default cargo-deny policy (workflows/config/deny.toml) plus the
+# exceptions Basalt needs, listed under [advisories].
 
 [graph]
 all-features = true
@@ -15,6 +15,11 @@ ignore = [
   # only while compiling, brought by `tokenizers`, and has no safe upgrade.
   # Remove this line when `tokenizers` stops using it.
   { id = "RUSTSEC-2024-0436", reason = "compile-time macro behind tokenizers; unmaintained, not vulnerable" },
+  # `chrono` is unmaintained, with no known vulnerability. It runs inside `rmcp`
+  # (timestamps, timeouts), whose server cannot be built without it. A
+  # vulnerability in it gets its own advisory and still fails this check.
+  # Remove this line when `rmcp` stops using it.
+  { id = "RUSTSEC-2026-0543", reason = "runtime dependency of rmcp; unmaintained, not vulnerable" },
 ]
 
 [licenses]
