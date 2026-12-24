@@ -11,13 +11,23 @@ basalt-rag init
 
 You can also give a folder: `basalt-rag init my-notes` (default: the current folder).
 
-This writes `basalt.toml` (the settings, with their defaults) and a `.basalt/` folder for the index. `.basalt/` has its own ignore file, so git will not commit the index by accident. Running `init` in a folder that already has a `basalt.toml` changes nothing.
+This writes `basalt.toml` (the settings, with their defaults) and a `.basalt/` folder for the index. `.basalt/` has its own ignore file, so git will not commit the index by accident. Running `init` in a folder that already has a `basalt.toml` changes nothing in the folder, but still registers it if it is not registered yet.
+
+`init` also gives the collection a name and registers it for you, so you can search it from any folder (see [Collections](#collections)). The name is the folder's name; choose another with `--name`:
+
+```sh
+basalt-rag init --name papers
+```
+
+Names use 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit. A name that another folder already has is refused, and the message suggests a free one, such as `papers-2`. Nothing is written in the folder when the name is refused.
 
 ## Index the files
 
 ```sh
 basalt-rag sync
 ```
+
+`sync` registers the collection too, if it is not registered yet (for example after you deleted its entry in the list). It says so on the first line when it does.
 
 The collection reads the `.md`, `.txt` and `.pdf` files under its folder and keeps their passages in `.basalt/index.db`. Only what changed is read again:
 
@@ -45,10 +55,40 @@ PDF files are read page by page. Each passage records the pages it spans, and `q
 - Reading order is best effort: in two-column papers the lines of the two columns can be mixed in one passage.
 - Images, tables as structured data, and Office formats are not read.
 
+## Collections
+
+A collection is a folder with a `basalt.toml`. Each one keeps its own index inside its folder. Your registered collections are listed in a small file per user, `collections.toml` in `~/.basalt`, which holds only names and folders. It is the only thing about collections kept outside the folders (the embedding model is kept in `~/.basalt` too, as before).
+
+```sh
+basalt-rag collections
+```
+
+prints each registered collection: its name and folder, how many files and passages it indexes, when it was last synced, and whether its folder is missing. The count and the time are shown with `-` when the folder is missing; an index that cannot be read is listed with the reason.
+
+To stop searching a collection by its name, forget it:
+
+```sh
+basalt-rag collections forget papers
+```
+
+This removes the registration only. The folder and its index are left as they are, and `sync` inside the folder registers it again.
+
+A query chooses its collections like this:
+
+- `--in papers,notes` searches those collections, by name.
+- `--all` searches every registered collection.
+- With neither, the query searches the collection that holds the current folder, whether or not it is registered. Outside any collection it fails and lists the registered names.
+
+An unknown name is an error that lists the registered names. When several collections are searched, the results are merged into one ranking, and each result names its collection: `[papers] notes/a.md, lines 5-7`. The scores of different indexes are not comparable, so the merge ranks by position in each collection (reciprocal rank fusion), not by score.
+
+A collection that is missing, or whose index cannot be read, does not stop the search: the others answer, and the problem is printed on stderr (and listed under `problems` with `--json`). The command fails only when every collection it searched failed.
+
 ## Search
 
 ```sh
 basalt-rag query "calibration balance"
+basalt-rag query "calibration balance" --in papers,notes
+basalt-rag query "calibration balance" --all
 basalt-rag query "calibracion" --limit 10
 basalt-rag query "how often to check the scale" --mode meaning
 basalt-rag query "calibracion" --mode words --json
@@ -70,8 +110,10 @@ Meaning and hybrid search need the model that `sync` used. A query that has to s
 With `--json`, the output is one document:
 
 ```json
-{"version": 3, "query": "calibracion", "mode": "hybrid", "pending_files": 0, "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "page_start": null, "page_end": null, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}]}
+{"version": 4, "query": "calibracion", "mode": "hybrid", "pending_files": 0, "results": [{"collection": "notes", "file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "page_start": null, "page_end": null, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}], "problems": []}
 ```
+
+`collection` names the collection a result comes from. `problems` lists each collection that could not answer, with `collection`, `code` and `message`; it is empty when all of them answered.
 
 For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `page_end` give the first and last page; for Markdown and text they are `null`.
 
@@ -79,7 +121,7 @@ For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `
 
 `found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 

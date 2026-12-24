@@ -48,8 +48,12 @@ pub fn prefixed(kind: Kind, text: &str) -> String {
     }
 }
 
-/// The Basalt home folder, `~/.basalt`, where models and ONNX Runtime are kept.
+/// The Basalt home folder, `~/.basalt`, where models, ONNX Runtime and the list of
+/// collections are kept. The `BASALT_HOME` environment variable replaces it (tests use it).
 pub fn default_home() -> Result<std::path::PathBuf> {
+    if let Some(home) = std::env::var_os("BASALT_HOME") {
+        return Ok(std::path::PathBuf::from(home));
+    }
     dirs::home_dir()
         .map(|home| home.join(".basalt"))
         .ok_or_else(|| Error::Model("the home folder could not be found".to_owned()))

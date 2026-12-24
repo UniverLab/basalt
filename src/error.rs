@@ -32,6 +32,21 @@ pub enum Error {
         stored: Option<String>,
         configured: String,
     },
+    /// The name is already registered for another folder; `suggestion` is free.
+    NameTaken {
+        name: String,
+        folder: PathBuf,
+        suggestion: String,
+    },
+    /// No registered collection has this name; `known` lists the registered ones.
+    UnknownCollection { name: String, known: Vec<String> },
+    /// The current folder is in no collection; `known` lists the registered ones.
+    NoCollectionHere { start: PathBuf, known: Vec<String> },
+    /// A collection name must be 1 to 64 lowercase letters, digits, `-` or `_`, starting
+    /// with a letter or digit.
+    BadName { name: String },
+    /// The registry file (the list of collections) could not be read or is not valid.
+    Registry { path: PathBuf, message: String },
 }
 
 /// Result type used across the library.
@@ -52,13 +67,56 @@ impl Error {
             Self::ModelMismatch { .. } => "model_mismatch",
             Self::Internal(_) => "internal",
             Self::Busy => "busy",
+            Self::NameTaken { .. } => "name_taken",
+            Self::UnknownCollection { .. } => "unknown_collection",
+            Self::NoCollectionHere { .. } => "no_collection",
+            Self::BadName { .. } => "bad_name",
+            Self::Registry { .. } => "registry",
         }
+    }
+}
+
+/// Names of the registered collections, for a message: `a, b, c`, or a note when there are none.
+fn list_names(known: &[String]) -> String {
+    if known.is_empty() {
+        "No collection is registered yet. Run `basalt-rag init` in a folder first.".to_owned()
+    } else {
+        format!("Registered collections: {}.", known.join(", "))
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NameTaken {
+                name,
+                folder,
+                suggestion,
+            } => write!(
+                f,
+                "The name {name} is already used by {}. Choose another with `--name`, for example `--name {suggestion}`.",
+                folder.display()
+            ),
+            Self::UnknownCollection { name, known } => write!(
+                f,
+                "There is no collection called {name}. {} See them with `basalt-rag collections`.",
+                list_names(known)
+            ),
+            Self::NoCollectionHere { start, known } => write!(
+                f,
+                "{} is not in any collection. Run `basalt-rag init` in it first, or name a collection with `--in` or `--all`. {}",
+                start.display(),
+                list_names(known)
+            ),
+            Self::BadName { name } => write!(
+                f,
+                "{name} is not a valid collection name. Use 1 to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit."
+            ),
+            Self::Registry { path, message } => write!(
+                f,
+                "The list of collections in {} is not usable: {message}. Fix or delete that file.",
+                path.display()
+            ),
             Self::NoCollection { start } => write!(
                 f,
                 "No basalt.toml was found in {} or in any parent folder. Run `basalt-rag init` in the folder you want to search first.",

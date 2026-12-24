@@ -12,7 +12,7 @@ use crate::fuse::{rrf, RRF_K};
 use crate::index::{Entry, Index};
 
 /// Version of the `--json` document. Bump it only when the shape changes.
-pub const JSON_VERSION: u64 = 3;
+pub const JSON_VERSION: u64 = 4;
 
 /// How many passages each search contributes to the fused ranking.
 const CANDIDATES: usize = 50;
@@ -168,19 +168,6 @@ fn found_by(mode: Mode, ranks: Ranks) -> Mode {
     }
 }
 
-/// The `--json` document for a successful query. `pending` is the number of changed
-/// files that are not in the index yet; it is zero after a sync.
-#[must_use]
-pub fn to_json(text: &str, mode: Mode, hits: &[Hit], pending: usize) -> Value {
-    json!({
-        "version": JSON_VERSION,
-        "query": text,
-        "mode": mode.name(),
-        "pending_files": pending,
-        "results": hits.iter().map(hit_json).collect::<Vec<_>>(),
-    })
-}
-
 /// The `--json` document for a failed command.
 #[must_use]
 pub fn error_json(err: &Error) -> Value {
@@ -190,7 +177,9 @@ pub fn error_json(err: &Error) -> Value {
     })
 }
 
-fn hit_json(hit: &Hit) -> Value {
+/// One result of the `--json` document, without the collection that holds it.
+#[must_use]
+pub fn hit_json(hit: &Hit) -> Value {
     let passage = &hit.entry.passage;
     // A PDF passage has pages instead of lines, so its line numbers are null.
     let lines = passage.page_start.is_none();
@@ -237,11 +226,13 @@ mod tests {
     }
 
     #[test]
-    fn the_json_document_carries_the_pending_file_count() {
-        let value = to_json("gearbox", Mode::Words, &[], 3);
+    fn the_error_json_carries_the_version_and_the_code() {
+        // The search document is built by `multi::to_json`, which sets `pending_files`
+        // (pinned there). This test owns the version and the error shape.
+        assert_eq!(JSON_VERSION, 4);
+        let value = error_json(&Error::EmptyQuery);
         assert_eq!(value["version"], JSON_VERSION);
-        assert_eq!(value["pending_files"], 3);
-        assert_eq!(value["results"], serde_json::json!([]));
+        assert_eq!(value["error"]["code"], "empty_query");
     }
 
     #[test]

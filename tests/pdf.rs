@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use basalt_rag::embed::fake::FakeEmbedder;
 use basalt_rag::pdf::child::PdfRunner;
-use basalt_rag::{init, query, sync_with_runner, to_json, Hit, Mode, SyncReport};
+use basalt_rag::{
+    init, query, sync_with_runner, to_json, Answer, CollectionHit, Hit, Mode, SyncReport,
+};
 use lopdf::content::{Content, Operation};
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{dictionary, Document, Object, Stream};
@@ -158,7 +160,17 @@ fn a_pdf_hit_cites_its_page_and_has_no_lines_in_json() {
     let passage = &hits[0].entry.passage;
     // Both short paragraphs fit one passage, so it cites the range that contains the hit.
     assert_eq!((passage.page_start, passage.page_end), (Some(1), Some(2)));
-    let json = to_json("findings", Mode::Words, &hits, 0);
+    let answer = Answer {
+        hits: hits
+            .into_iter()
+            .map(|hit| CollectionHit {
+                collection: "papers".to_owned(),
+                hit,
+            })
+            .collect(),
+        ..Answer::default()
+    };
+    let json = to_json("findings", Mode::Words, &answer);
     let result = &json["results"][0];
     assert_eq!(result["page_start"], 1);
     assert_eq!(result["page_end"], 2);

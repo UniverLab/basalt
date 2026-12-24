@@ -13,17 +13,17 @@
     )
 )]
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-use std::path::Path;
+use std::time::SystemTime;
 
 use basalt_rag::chunk::Passage;
 use basalt_rag::embed::{self, fetch::HttpFetcher, Embedder};
-use basalt_rag::query::verify_model;
+use basalt_rag::registry::{self, Registry};
 use basalt_rag::{
-    collection_root, config, error_json, init, query, refresh, sync, to_json, Error, Freshness,
-    Hit, InitOutcome, Mode, Progress, Result, SyncReport,
+    collection_root, collections, config, error_json, multi, problem_error_json, sync, to_json,
+    CollectionHit, Error, Freshness, InitOutcome, Mode, Progress, Result, SyncReport,
 };
 use clap::{Parser, Subcommand};
 
@@ -40,10 +40,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start a collection in a folder: writes basalt.toml and .basalt/
+    /// Start a collection in a folder: writes basalt.toml and .basalt/, and registers it
     Init {
         /// Folder to start in (default: the current folder)
         path: Option<PathBuf>,
+        /// Name of the collection (default: the folder's name)
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Read the Markdown, text and PDF files of the collection and bring the index up to date
     Sync,
@@ -70,7 +73,43 @@ enum Command {
         /// Answer from the index as it is, without checking for changed files first
         #[arg(long)]
         no_sync: bool,
+        /// Collections to search, by name, separated by commas (for example papers,notes)
+        #[arg(
+            long = "in",
+            value_name = "NAMES",
+            value_delimiter = ',',
+            conflicts_with = "all"
+        )]
+        names: Vec<String>,
+        /// Search every registered collection
+        #[arg(long, conflicts_with = "names")]
+        all: bool,
     },
+    /// List the registered collections, or forget one with `collections forget NAME`
+    Collections {
+        #[command(subcommand)]
+        action: Option<CollectionsAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CollectionsAction {
+    /// Remove a collection's registration. Its folder and its index are kept.
+    Forget {
+        /// Name of the collection
+        name: String,
+    },
+}
+
+/// The arguments of one `query`.
+struct Search {
+    text: String,
+    json: bool,
+    limit: usize,
+    mode: Mode,
+    no_sync: bool,
+    names: Vec<String>,
+    all: bool,
 }
 
 /// `--limit` must be a whole number of at least 1.
@@ -85,7 +124,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = matches!(cli.command, Command::Query { json: true, .. });
     match run(cli.command) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             if json {
                 println!("{}", error_json(&err));
@@ -97,20 +136,31 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> Result<()> {
+fn run(command: Command) -> Result<ExitCode> {
     match command {
-        Command::Init { path } => cmd_init(path),
-        Command::Sync => cmd_sync(),
-        Command::InternalPdfExtract { path } => {
-            basalt_rag::pdf::child::run_child(&path).map_err(Error::Internal)
-        }
+        Command::Init { path, name } => cmd_init(path, name.as_deref()).map(|()| ExitCode::SUCCESS),
+        Command::Sync => cmd_sync().map(|()| ExitCode::SUCCESS),
+        Command::InternalPdfExtract { path } => basalt_rag::pdf::child::run_child(&path)
+            .map_err(Error::Internal)
+            .map(|()| ExitCode::SUCCESS),
         Command::Query {
             words,
             json,
             limit,
             mode,
             no_sync,
-        } => cmd_query(&words.join(" "), json, limit, mode, no_sync),
+            names,
+            all,
+        } => cmd_query(&Search {
+            text: words.join(" "),
+            json,
+            limit,
+            mode,
+            no_sync,
+            names,
+            all,
+        }),
+        Command::Collections { action } => cmd_collections(action).map(|()| ExitCode::SUCCESS),
     }
 }
 
@@ -121,18 +171,30 @@ fn cwd() -> Result<PathBuf> {
     })
 }
 
-fn cmd_init(path: Option<PathBuf>) -> Result<()> {
+/// The registry of collections in the user's Basalt home folder.
+fn load_registry() -> Result<Registry> {
+    Registry::load(&registry::default_path()?)
+}
+
+fn cmd_init(path: Option<PathBuf>, name: Option<&str>) -> Result<()> {
     let dir = match path {
         Some(path) => cwd()?.join(path),
         None => cwd()?,
     };
-    match init(&dir)? {
+    let mut registry = load_registry()?;
+    let (outcome, name, newly) = collections::init_collection(&dir, name, &mut registry)?;
+    let registration = if newly {
+        format!("Registered it as {name}.")
+    } else {
+        format!("It is registered as {name}.")
+    };
+    match outcome {
         InitOutcome::Created { root } => println!(
-            "Created basalt.toml and .basalt/ in {}.\nNext: run `basalt-rag sync` to index the Markdown and text files in this folder.",
+            "Created basalt.toml and .basalt/ in {}.\n{registration}\nNext: run `basalt-rag sync` to index the Markdown and text files in this folder.",
             root.display()
         ),
         InitOutcome::AlreadyExists { root } => println!(
-            "basalt.toml already exists in {}, so nothing was changed.\nRun `basalt-rag sync` to index its files.",
+            "basalt.toml already exists in {}, so nothing was changed.\n{registration}\nRun `basalt-rag sync` to index its files.",
             root.display()
         ),
     }
@@ -141,35 +203,97 @@ fn cmd_init(path: Option<PathBuf>) -> Result<()> {
 
 fn cmd_sync() -> Result<()> {
     let root = collection_root(&cwd()?)?;
+    let mut registry = load_registry()?;
+    if let Some(name) = collections::ensure_registered(&root, &mut registry)? {
+        eprintln!("Registered {} as {name}.", root.display());
+    }
     let mut progress = ProgressPrinter::default();
     let report = sync(&root, &mut |event| progress.print(&event))?;
     println!("{}", sync_summary(&report));
     Ok(())
 }
 
-fn cmd_query(text: &str, json: bool, limit: usize, mode: Mode, no_sync: bool) -> Result<()> {
-    let root = collection_root(&cwd()?)?;
-    let mut printer = ProgressPrinter::default();
-    let fresh = refresh(
-        &root,
-        &mut |event| printer.print(&event),
-        no_sync,
-        |progress| load_embedder(&root, progress),
+fn cmd_query(search: &Search) -> Result<ExitCode> {
+    let registry = load_registry()?;
+    let selection = collections::select(&registry, &search.names, search.all, &cwd()?)?;
+    let printer = RefCell::new(ProgressPrinter::default());
+    let answer = multi::search(
+        &selection,
+        &search.text,
+        search.mode,
+        search.limit,
+        search.no_sync,
+        &mut |event| printer.borrow_mut().print(&event),
+        &mut load_embedder,
     )?;
-    print_freshness(&fresh);
-    let hits = if mode == Mode::Words {
-        query(&root, text, mode, limit, None)?
+    let many = selection.len() > 1;
+    for (name, fresh) in &answer.freshness {
+        print_freshness(if many { name } else { "" }, fresh);
+    }
+    for problem in &answer.problems {
+        eprintln!("basalt-rag: {}: {}", problem.collection, problem.message);
+    }
+    // Exit 1 only when every selected collection failed.
+    let failed = answer.problems.len() == selection.len();
+    if search.json {
+        match answer.problems.first() {
+            Some(problem) if failed && selection.len() == 1 => {
+                println!("{}", problem_error_json(problem));
+            }
+            _ => println!("{}", to_json(&search.text, search.mode, &answer)),
+        }
+    } else if !failed {
+        print_hits(&answer.hits, &search.text);
+    }
+    Ok(if failed {
+        ExitCode::from(1)
     } else {
-        verify_model(&root)?;
-        let mut embedder = load_embedder(&root, &mut |event| printer.print(&event))?;
-        query(&root, text, mode, limit, Some(embedder.as_mut()))?
-    };
-    if json {
-        println!("{}", to_json(text, mode, &hits, fresh.pending));
-    } else {
-        print_hits(&hits, text);
+        ExitCode::SUCCESS
+    })
+}
+
+fn cmd_collections(action: Option<CollectionsAction>) -> Result<()> {
+    let mut registry = load_registry()?;
+    match action {
+        None => print_collections(&collections::list(&registry), SystemTime::now()),
+        Some(CollectionsAction::Forget { name }) => {
+            let folder = collections::forget(&name, &mut registry)?;
+            println!(
+                "Forgot {name}. Its folder, {}, and its index were left as they are.",
+                folder.display()
+            );
+        }
     }
     Ok(())
+}
+
+/// One block per collection: its name and folder, then what its index holds.
+fn print_collections(rows: &[collections::Row], now: SystemTime) {
+    if rows.is_empty() {
+        println!(
+            "No collection is registered yet. Run `basalt-rag init` in a folder to start one."
+        );
+        return;
+    }
+    for row in rows {
+        let missing = if row.missing { " (folder missing)" } else { "" };
+        println!("{}  {}{missing}", row.name, row.folder.display());
+        if let Some(problem) = &row.problem {
+            println!("  problem: {problem}");
+        }
+        let files = row
+            .files
+            .map_or_else(|| "-".to_owned(), |n| plural(n, "file"));
+        let passages = row
+            .passages
+            .map_or_else(|| "-".to_owned(), |n| plural(n, "passage"));
+        let synced = match (row.missing, row.last_sync) {
+            (true, _) => "-".to_owned(),
+            (false, Some(time)) => collections::ago(time, now),
+            (false, None) => "never".to_owned(),
+        };
+        println!("  {files}, {passages}, last sync {synced}");
+    }
 }
 
 /// The embedding model that `basalt.toml` names, loaded from the Basalt home folder.
@@ -186,18 +310,19 @@ fn load_embedder(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Box<
 }
 
 /// Tells on stderr what the freshness check did, so the answer on stdout stays clean.
-fn print_freshness(fresh: &Freshness) {
+/// `prefix` names the collection when several are searched.
+fn print_freshness(prefix: &str, fresh: &Freshness) {
     if fresh.synced > 0 {
         eprintln!(
-            "Synced {} changed {} before answering.",
+            "{prefix}Synced {} changed {} before answering.",
             fresh.synced,
             if fresh.synced == 1 { "file" } else { "files" }
         );
     } else if fresh.busy {
-        eprintln!("Another sync is running in this collection, so the answer comes from the index as it is.");
+        eprintln!("{prefix}Another sync is running in this collection, so the answer comes from the index as it is.");
     } else if fresh.pending > 0 {
         eprintln!(
-            "{} changed {} not in the index yet; the answer comes from the index as it is. Run `basalt-rag sync` to update them.",
+            "{prefix}{} changed {} not in the index yet; the answer comes from the index as it is. Run `basalt-rag sync` to update them.",
             fresh.pending,
             if fresh.pending == 1 { "file is" } else { "files are" }
         );
@@ -283,22 +408,24 @@ fn location(passage: &Passage) -> String {
     }
 }
 
-fn print_hits(hits: &[Hit], text: &str) {
+fn print_hits(hits: &[CollectionHit], text: &str) {
     if hits.is_empty() {
         println!("No passage contains {text:?}. Try other words, or run `basalt-rag sync` if you changed the notes.");
         return;
     }
-    for (n, hit) in hits.iter().enumerate() {
+    for (n, item) in hits.iter().enumerate() {
+        let entry = &item.hit.entry;
         println!(
-            "{}. {}, {}",
+            "{}. [{}] {}, {}",
             n + 1,
-            hit.entry.file,
-            location(&hit.entry.passage)
+            item.collection,
+            entry.file,
+            location(&entry.passage)
         );
-        if !hit.entry.passage.heading_path.is_empty() {
-            println!("   {}", hit.entry.passage.heading_path);
+        if !entry.passage.heading_path.is_empty() {
+            println!("   {}", entry.passage.heading_path);
         }
-        for line in hit.entry.passage.text.lines() {
+        for line in entry.passage.text.lines() {
             println!("   {line}");
         }
         println!();

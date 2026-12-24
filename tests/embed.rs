@@ -14,7 +14,7 @@ use std::path::Path;
 
 use basalt_rag::embed::fake::FakeEmbedder;
 use basalt_rag::embed::fetch::{ensure_file, Asset, Fetcher, MODEL};
-use basalt_rag::{query, sync_with, to_json, Error, Mode, Progress};
+use basalt_rag::{query, sync_with, to_json, Answer, CollectionHit, Error, Mode, Progress};
 use tempfile::TempDir;
 
 #[cfg(test)]
@@ -73,8 +73,19 @@ fn hybrid_hits_report_both_ranks_and_the_json_names_the_mode() {
     assert_eq!(hits[0].found_by, Mode::Hybrid);
     assert_eq!(hits[0].ranks.words, Some(1));
     assert!(hits[0].ranks.meaning.is_some());
-    let document = to_json("gearbox", Mode::Hybrid, &hits, 0);
-    assert_eq!(document["version"], 3);
+    let answer = Answer {
+        hits: hits
+            .into_iter()
+            .map(|hit| CollectionHit {
+                collection: "notes".to_owned(),
+                hit,
+            })
+            .collect(),
+        ..Answer::default()
+    };
+    let document = to_json("gearbox", Mode::Hybrid, &answer);
+    assert_eq!(document["version"], 4);
+    assert_eq!(document["results"][0]["collection"], "notes");
     assert_eq!(document["mode"], "hybrid");
     assert_eq!(document["results"][0]["found_by"], "hybrid");
     assert_eq!(document["results"][0]["ranks"]["words"], 1);

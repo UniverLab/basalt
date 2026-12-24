@@ -14,6 +14,7 @@
 )]
 
 pub mod chunk;
+pub mod collections;
 pub mod config;
 pub mod embed;
 pub mod error;
@@ -22,9 +23,11 @@ pub mod fuse;
 pub mod index;
 pub mod init;
 pub mod lock;
+pub mod multi;
 pub mod pdf;
 pub mod plan;
 pub mod query;
+pub mod registry;
 pub mod scan;
 #[allow(unsafe_code)]
 pub mod sqlite_ext;
@@ -35,7 +38,8 @@ pub use config::{collection_root, find_root, Config};
 pub use error::{Error, Result};
 pub use freshness::{refresh, Freshness};
 pub use init::{init, InitOutcome};
-pub use query::{error_json, query, to_json, Hit, Mode};
+pub use multi::{problem_error_json, to_json, Answer, CollectionHit, Problem};
+pub use query::{error_json, query, Hit, Mode};
 pub use sync::{sync, sync_with, sync_with_runner, SyncReport};
 
 /// Something a long step reports while it runs.
