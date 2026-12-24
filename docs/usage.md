@@ -146,6 +146,7 @@ files: 12, passages: 340, pending: 2
 
 What `status` looks for:
 
+- No index yet, before the first `sync`: `out of date`, fixed by `sync`.
 - A changed or new file, or a deleted one: `out of date`, fixed by `sync`.
 - An index made with another model, or with other `max_passage_chars` or `overlap_chars` than `basalt.toml` asks for: `out of date`, fixed by `sync`.
 - An index made by an older version of Basalt: `out of date`, fixed by `sync`.
