@@ -1,0 +1,15 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-ci:
+    uses: UniverLab/workflows/.github/workflows/rust-ci.yml@3535794c2a2a739b8b20473987987591decaefdc
+    with:
+      # Cargo.toml sets `publish = false`, so `cargo publish --dry-run` would refuse it.
+      publish-check: false
+      use-nextest: true
