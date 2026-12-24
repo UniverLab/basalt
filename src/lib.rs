@@ -22,6 +22,7 @@ pub mod fuse;
 pub mod index;
 pub mod init;
 pub mod lock;
+pub mod pdf;
 pub mod plan;
 pub mod query;
 pub mod scan;
@@ -35,7 +36,7 @@ pub use error::{Error, Result};
 pub use freshness::{refresh, Freshness};
 pub use init::{init, InitOutcome};
 pub use query::{error_json, query, to_json, Hit, Mode};
-pub use sync::{sync, sync_with, SyncReport};
+pub use sync::{sync, sync_with, sync_with_runner, SyncReport};
 
 /// Something a long step reports while it runs.
 #[derive(Debug, Clone, PartialEq)]

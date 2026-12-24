@@ -18,6 +18,7 @@ use std::process::ExitCode;
 
 use std::path::Path;
 
+use basalt_rag::chunk::Passage;
 use basalt_rag::embed::{self, fetch::HttpFetcher, Embedder};
 use basalt_rag::query::verify_model;
 use basalt_rag::{
@@ -44,8 +45,14 @@ enum Command {
         /// Folder to start in (default: the current folder)
         path: Option<PathBuf>,
     },
-    /// Read the Markdown and text files of the collection and bring the index up to date
+    /// Read the Markdown, text and PDF files of the collection and bring the index up to date
     Sync,
+    /// Read one PDF and print its text as JSON; `sync` runs this in a child process
+    #[command(name = "internal-pdf-extract", hide = true)]
+    InternalPdfExtract {
+        /// The PDF to read
+        path: PathBuf,
+    },
     /// Print the passages that contain these words
     Query {
         /// Words to look for. Case and accents are ignored.
@@ -94,6 +101,9 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Init { path } => cmd_init(path),
         Command::Sync => cmd_sync(),
+        Command::InternalPdfExtract { path } => {
+            basalt_rag::pdf::child::run_child(&path).map_err(Error::Internal)
+        }
         Command::Query {
             words,
             json,
@@ -264,6 +274,15 @@ fn plural(count: usize, word: &str) -> String {
     }
 }
 
+/// Where a passage is in its file: pages for a PDF, lines for Markdown and text.
+fn location(passage: &Passage) -> String {
+    match (passage.page_start, passage.page_end) {
+        (Some(first), Some(last)) if first == last => format!("page {first}"),
+        (Some(first), Some(last)) => format!("pages {first}-{last}"),
+        _ => format!("lines {}-{}", passage.start_line, passage.end_line),
+    }
+}
+
 fn print_hits(hits: &[Hit], text: &str) {
     if hits.is_empty() {
         println!("No passage contains {text:?}. Try other words, or run `basalt-rag sync` if you changed the notes.");
@@ -271,11 +290,10 @@ fn print_hits(hits: &[Hit], text: &str) {
     }
     for (n, hit) in hits.iter().enumerate() {
         println!(
-            "{}. {}, lines {}-{}",
+            "{}. {}, {}",
             n + 1,
             hit.entry.file,
-            hit.entry.passage.start_line,
-            hit.entry.passage.end_line
+            location(&hit.entry.passage)
         );
         if !hit.entry.passage.heading_path.is_empty() {
             println!("   {}", hit.entry.passage.heading_path);

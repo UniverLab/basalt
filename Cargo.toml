@@ -29,6 +29,7 @@ sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
 dirs = "6"
+lopdf = { version = "0.45", default-features = false }
 
 # ONNX Runtime. On Linux it is loaded at run time from ~/.basalt (never linked),
 # so the binary stays small and runs on glibc 2.35. Elsewhere ort fetches its own build.

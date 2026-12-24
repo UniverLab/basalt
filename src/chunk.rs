@@ -16,8 +16,11 @@ pub struct Passage {
     pub heading_path: String,
     /// First line of the passage, 1-based.
     pub start_line: usize,
-    /// Last line of the passage, 1-based and inclusive.
+    /// Last line of the passage, 1-based and inclusive. Zero for a PDF passage.
     pub end_line: usize,
+    /// First and last page of a PDF passage, 1-based and inclusive; `None` for Markdown and text.
+    pub page_start: Option<usize>,
+    pub page_end: Option<usize>,
     pub text: String,
 }
 
@@ -29,6 +32,83 @@ pub fn chunk_markdown(content: &str, limits: &Limits) -> Result<Vec<Passage>> {
 /// Splits plain text into passages by paragraph (blank lines separate paragraphs).
 pub fn chunk_text(content: &str, limits: &Limits) -> Result<Vec<Passage>> {
     chunk_sections(sections(parse_blocks(content, false)?), *limits)
+}
+
+/// Packs the paragraphs of a PDF, each with the page it starts on, into passages no longer
+/// than the limit. A passage that does not fit opens with the trailing paragraphs of the
+/// previous one, up to the overlap. A paragraph over the limit is cut by characters.
+pub fn chunk_pages(paragraphs: &[(usize, String)], limits: &Limits) -> Result<Vec<Passage>> {
+    let mut passages = Vec::new();
+    let mut run: Vec<&(usize, String)> = Vec::new();
+    for paragraph in paragraphs {
+        let len = paragraph.1.chars().count();
+        if len > limits.max_chars {
+            flush_pages(&mut run, &mut passages);
+            for piece in split_chars(&paragraph.1, limits.max_chars)? {
+                passages.push(page_passage(&[(paragraph.0, piece.as_str())]));
+            }
+            continue;
+        }
+        if !run.is_empty() && size_of(&run) + len > limits.max_chars {
+            passages.push(page_passage(&texts(&run)));
+            run = overlap_tail(&run, limits.overlap_chars);
+            if size_of(&run) + len > limits.max_chars {
+                run.clear();
+            }
+        }
+        run.push(paragraph);
+    }
+    flush_pages(&mut run, &mut passages);
+    Ok(passages)
+}
+
+fn flush_pages(run: &mut Vec<&(usize, String)>, passages: &mut Vec<Passage>) {
+    if !run.is_empty() {
+        passages.push(page_passage(&texts(run)));
+        run.clear();
+    }
+}
+
+/// Characters a run takes, each paragraph counted with its separator.
+fn size_of(run: &[&(usize, String)]) -> usize {
+    run.iter().map(|(_, text)| text.chars().count() + 2).sum()
+}
+
+/// The trailing paragraphs of a run that fit in the overlap.
+fn overlap_tail<'a>(run: &[&'a (usize, String)], overlap: usize) -> Vec<&'a (usize, String)> {
+    let mut tail = Vec::new();
+    let mut used = 0;
+    for paragraph in run.iter().rev() {
+        used += paragraph.1.chars().count() + 2;
+        if used > overlap {
+            break;
+        }
+        tail.push(*paragraph);
+    }
+    tail.reverse();
+    tail
+}
+
+/// The page and text of each paragraph of a run, as [`page_passage`] takes them.
+fn texts<'a>(run: &[&'a (usize, String)]) -> Vec<(usize, &'a str)> {
+    run.iter().map(|item| (item.0, item.1.as_str())).collect()
+}
+
+/// A PDF passage from paragraphs (page, text), with the pages it spans.
+fn page_passage(run: &[(usize, &str)]) -> Passage {
+    let pages: Vec<usize> = run.iter().map(|(page, _)| *page).collect();
+    Passage {
+        heading_path: String::new(),
+        start_line: 0,
+        end_line: 0,
+        page_start: pages.first().copied(),
+        page_end: pages.last().copied(),
+        text: run
+            .iter()
+            .map(|(_, text)| *text)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +359,8 @@ fn passage(group: &[Block], path: &str) -> Result<Passage> {
         heading_path: path.to_owned(),
         start_line: first.start,
         end_line: last.end,
+        page_start: None,
+        page_end: None,
         text: group
             .iter()
             .map(|block| block.text.as_str())
@@ -310,7 +392,7 @@ fn cut(block: &Block, max: usize) -> Result<Vec<Block>> {
     Ok(pieces)
 }
 
-fn split_chars(line: &str, max: usize) -> Result<Vec<String>> {
+pub(crate) fn split_chars(line: &str, max: usize) -> Result<Vec<String>> {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= max {
         return Ok(vec![line.to_owned()]);

@@ -24,6 +24,8 @@ fn entry(file: &str, text: &str, start: usize) -> Entry {
             heading_path: "Lab > Setup".to_owned(),
             start_line: start,
             end_line: start + 2,
+            page_start: None,
+            page_end: None,
             text: text.to_owned(),
         },
     }

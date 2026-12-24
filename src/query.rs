@@ -191,12 +191,17 @@ pub fn error_json(err: &Error) -> Value {
 }
 
 fn hit_json(hit: &Hit) -> Value {
+    let passage = &hit.entry.passage;
+    // A PDF passage has pages instead of lines, so its line numbers are null.
+    let lines = passage.page_start.is_none();
     json!({
         "file": hit.entry.file,
-        "heading_path": hit.entry.passage.heading_path,
-        "start_line": hit.entry.passage.start_line,
-        "end_line": hit.entry.passage.end_line,
-        "text": hit.entry.passage.text,
+        "heading_path": passage.heading_path,
+        "start_line": lines.then_some(passage.start_line),
+        "end_line": lines.then_some(passage.end_line),
+        "page_start": passage.page_start,
+        "page_end": passage.page_end,
+        "text": passage.text,
         "found_by": hit.found_by.name(),
         "ranks": { "words": hit.ranks.words, "meaning": hit.ranks.meaning },
         "score": hit.score,

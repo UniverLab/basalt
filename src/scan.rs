@@ -29,7 +29,7 @@ pub struct Candidate {
 /// Relative path and reason, for every file that was not indexed.
 pub type Skipped = Vec<(String, String)>;
 
-/// Every Markdown and plain text file under `root`, in a stable order, and the files
+/// Every Markdown, plain text and PDF file under `root`, in a stable order, and the files
 /// that were skipped with the reason. Nothing is read, only listed and stat'ed.
 #[must_use]
 pub fn scan(root: &Path, config: &Config) -> (Vec<Candidate>, Skipped) {
@@ -41,13 +41,22 @@ pub fn scan(root: &Path, config: &Config) -> (Vec<Candidate>, Skipped) {
     (found, skipped)
 }
 
-/// `Some(true)` for Markdown, `Some(false)` for plain text, `None` for anything else.
+/// How a file's text is read: Markdown and plain text directly, PDF through a child process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Markdown,
+    Text,
+    Pdf,
+}
+
+/// The kind of a file, from its extension; `None` for anything that is not indexed.
 #[must_use]
-pub fn kind_of(path: &Path) -> Option<bool> {
+pub fn kind_of(path: &Path) -> Option<Kind> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
-        "md" => Some(true),
-        "txt" => Some(false),
+        "md" => Some(Kind::Markdown),
+        "txt" => Some(Kind::Text),
+        "pdf" => Some(Kind::Pdf),
         _ => None,
     }
 }
@@ -162,8 +171,9 @@ mod tests {
 
     #[test]
     fn only_markdown_and_text_are_kinds_of_text() {
-        assert_eq!(kind_of(Path::new("a/b.MD")), Some(true));
-        assert_eq!(kind_of(Path::new("notes.txt")), Some(false));
+        assert_eq!(kind_of(Path::new("a/b.MD")), Some(Kind::Markdown));
+        assert_eq!(kind_of(Path::new("notes.txt")), Some(Kind::Text));
+        assert_eq!(kind_of(Path::new("paper.PDF")), Some(Kind::Pdf));
         assert_eq!(kind_of(Path::new("pic.png")), None);
         assert_eq!(kind_of(Path::new("README")), None);
     }

@@ -19,7 +19,7 @@ This writes `basalt.toml` (the settings, with their defaults) and a `.basalt/` f
 basalt-rag sync
 ```
 
-The collection reads the `.md` and `.txt` files under its folder and keeps their passages in `.basalt/index.db`. Only what changed is read again:
+The collection reads the `.md`, `.txt` and `.pdf` files under its folder and keeps their passages in `.basalt/index.db`. Only what changed is read again:
 
 - A file is read again when its size or modification time changed. If its content is the same after all, nothing else happens.
 - A second `sync` with no changes embeds nothing and says so.
@@ -36,6 +36,14 @@ The collection reads the `.md` and `.txt` files under its folder and keeps their
 Only one `sync` runs in a collection at a time. A second one waits about 10 seconds, then stops with a `busy` error.
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `max_passage_chars`.
+
+PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` where Markdown cites lines. Words split by a hyphen at a line end are joined, and headers, footers and page numbers that repeat through the document are left out.
+
+- Each PDF is read in its own process with a 30-second limit. A file that crashes or runs past the limit is reported by name with the reason (`crashed: ...` or `timed out`), and the rest of the sync goes on. A failed file is not read again until it changes.
+- A PDF with no text layer (a scan) is reported as `scanned: no text layer` and is not indexed. Basalt does not run OCR. An encrypted PDF is reported as `encrypted`.
+- A paragraph never runs over a page break, so a passage cites the page it is on; a word split across two pages is not joined.
+- Reading order is best effort: in two-column papers the lines of the two columns can be mixed in one passage.
+- Images, tables as structured data, and Office formats are not read.
 
 ## Search
 
@@ -55,15 +63,17 @@ Before it answers, `query` looks for files that changed since the last `sync`. I
 - `words` returns passages that contain every word. Case and accents are ignored, so `calibracion` finds `calibración`. It never loads the model, so it works offline without a download.
 - `meaning` returns the passages closest in meaning to the query.
 
-Each result shows its file (relative to the collection), its heading path, its lines and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
+Each result shows its file (relative to the collection), its heading path, its lines (or its pages, for a PDF) and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
 
 Meaning and hybrid search need the model that `sync` used. A query that has to sync changed files loads the model too, and downloads it if it is missing. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
 With `--json`, the output is one document:
 
 ```json
-{"version": 3, "query": "calibracion", "mode": "hybrid", "pending_files": 0, "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}]}
+{"version": 3, "query": "calibracion", "mode": "hybrid", "pending_files": 0, "results": [{"file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "page_start": null, "page_end": null, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}]}
 ```
+
+For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `page_end` give the first and last page; for Markdown and text they are `null`.
 
 `pending_files` is the number of changed files that are still not in the index: zero after a sync, and zero with `--no-sync`, which does not check. When it is above zero, the results come from the index as it is.
 

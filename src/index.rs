@@ -17,9 +17,9 @@ use crate::vectors;
 /// File name of the index inside `.basalt/`.
 pub const INDEX_FILE: &str = "index.db";
 
-/// Layout version of the index. Version 2 keeps file records and cached vectors; an index
+/// Layout version of the index. Version 3 adds the page columns of PDF passages; an index
 /// with any other version is rebuilt by `sync`.
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 
 /// How long a connection waits for a lock held by another process before it fails.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,6 +31,8 @@ const SCHEMA: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
     end_line UNINDEXED,
     text,
     text_hash UNINDEXED,
+    page_start UNINDEXED,
+    page_end UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -259,7 +261,7 @@ impl Index {
     /// Passages matching an FTS5 expression, best match first, at most `limit`.
     pub fn search(&self, expression: &str, limit: usize) -> Result<Vec<Found>> {
         let mut stmt = self.conn.prepare(
-            "SELECT rowid, file, heading_path, start_line, end_line, text
+            "SELECT rowid, file, heading_path, start_line, end_line, text, page_start, page_end
              FROM passages WHERE passages MATCH ?1
              ORDER BY bm25(passages) LIMIT ?2",
         )?;
@@ -286,7 +288,7 @@ impl Index {
     /// The passages with these rowids, in the order given.
     pub fn passages(&self, ids: &[i64]) -> Result<Vec<Found>> {
         let mut stmt = self.conn.prepare(
-            "SELECT rowid, file, heading_path, start_line, end_line, text
+            "SELECT rowid, file, heading_path, start_line, end_line, text, page_start, page_end
              FROM passages WHERE rowid = ?1",
         )?;
         let mut found = Vec::with_capacity(ids.len());
@@ -386,8 +388,9 @@ fn insert_with_vector(tx: &Transaction<'_>, entry: &Entry, hash: &str, model: &s
 
 fn insert_passage(tx: &Transaction<'_>, entry: &Entry, hash: &str) -> Result<()> {
     tx.execute(
-        "INSERT INTO passages (file, heading_path, start_line, end_line, text, text_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO passages
+         (file, heading_path, start_line, end_line, text, text_hash, page_start, page_end)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             entry.file,
             entry.passage.heading_path,
@@ -395,6 +398,8 @@ fn insert_passage(tx: &Transaction<'_>, entry: &Entry, hash: &str) -> Result<()>
             to_i64(entry.passage.end_line)?,
             entry.passage.text,
             hash,
+            entry.passage.page_start.map(to_i64).transpose()?,
+            entry.passage.page_end.map(to_i64).transpose()?,
         ],
     )?;
     Ok(())
@@ -409,6 +414,8 @@ fn found_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
                 heading_path: row.get(2)?,
                 start_line: row_usize(row, 3)?,
                 end_line: row_usize(row, 4)?,
+                page_start: row_opt_usize(row, 6)?,
+                page_end: row_opt_usize(row, 7)?,
                 text: row.get(5)?,
             },
         },
@@ -424,4 +431,15 @@ fn to_i64(n: usize) -> Result<i64> {
 fn row_usize(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<usize> {
     let value: i64 = row.get(column)?;
     usize::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
+}
+
+/// A page number that may be absent (NULL) for Markdown and text passages.
+fn row_opt_usize(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<usize>> {
+    let value: Option<i64> = row.get(column)?;
+    value
+        .map(|value| {
+            usize::try_from(value)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
+        })
+        .transpose()
 }
