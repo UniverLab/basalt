@@ -1,0 +1,51 @@
+name: Gates
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: Hard gates (Linux)
+    runs-on: ubuntu-24.04
+    env:
+      KANI_VERSION: "0.68.0"
+      AEL_VERSION: "0.2.0"
+      LLVM_COV_VERSION: "0.8.7"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # guards compares with the default branch, so the history must be complete.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install ael (pinned)
+        run: npm install -g "@0xff-ai/ael@${AEL_VERSION}"
+
+      - name: Install cargo-llvm-cov (pinned)
+        run: cargo install cargo-llvm-cov --locked --version "${LLVM_COV_VERSION}"
+
+      - name: Cache Kani
+        uses: actions/cache@v4
+        with:
+          path: ~/.kani
+          key: kani-${{ env.KANI_VERSION }}-${{ runner.os }}
+
+      - name: Install Kani (pinned)
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+
+      - name: Run the gates
+        run: bash scripts/gates.sh

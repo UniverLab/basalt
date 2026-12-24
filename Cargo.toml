@@ -40,3 +40,23 @@ ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+# Panics, slicing and lossy casts are denied in library and binary code. Tests are
+# exempt: clippy.toml allows the first four in tests, and each test crate allows the
+# string and cast lints with `#![cfg_attr(test, allow(...))]` on its first line.
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"

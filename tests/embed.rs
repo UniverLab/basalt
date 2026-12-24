@@ -1,4 +1,13 @@
 //! Sync, query and model-file behaviour, with the deterministic fake embedder.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )
+)]
 
 use std::fs;
 use std::path::Path;
@@ -8,6 +17,7 @@ use basalt_rag::embed::fetch::{ensure_file, Asset, Fetcher, MODEL};
 use basalt_rag::{query, sync_with, to_json, Error, Mode, Progress};
 use tempfile::TempDir;
 
+#[cfg(test)]
 fn collection(notes: &[(&str, &str)]) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
     basalt_rag::init(dir.path()).expect("init");

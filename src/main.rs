@@ -3,6 +3,16 @@
 //! Exit codes: 0 success, 1 error (under `--json`, the error is printed as JSON on
 //! stdout), 2 wrong usage.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )
+)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -261,5 +271,69 @@ mod tests {
             sync_summary(&report),
             "Read 1 file, stored 1 passage in .basalt/index.db."
         );
+    }
+
+    #[test]
+    fn limit_must_be_a_whole_number_of_at_least_one() {
+        assert_eq!(parse_limit("3"), Ok(3));
+        assert!(parse_limit("0")
+            .unwrap_err()
+            .contains("0 is not a number of 1 or more"));
+        assert!(parse_limit("many").is_err());
+        assert!(parse_limit("-2").is_err());
+    }
+
+    #[test]
+    fn download_and_embedding_progress_are_printed_without_panics() {
+        let mut printer = ProgressPrinter::default();
+        printer.print(&Progress::Download {
+            name: "model.onnx",
+            url: "https://example.invalid/model.onnx",
+            bytes: 470_268_510,
+        });
+        printer.print(&Progress::Embed {
+            done: 0,
+            total: 0,
+            eta_secs: None,
+        });
+        printer.print(&Progress::Embed {
+            done: 1,
+            total: 40,
+            eta_secs: Some(12),
+        });
+        // Done 2 and 3 of 40 share the step 1 (of 20): only the first of them prints.
+        printer.print(&Progress::Embed {
+            done: 2,
+            total: 40,
+            eta_secs: Some(11),
+        });
+        printer.print(&Progress::Embed {
+            done: 3,
+            total: 40,
+            eta_secs: Some(11),
+        });
+        printer.print(&Progress::Embed {
+            done: 40,
+            total: 40,
+            eta_secs: None,
+        });
+        assert_eq!(printer.last_step, Some(20));
+    }
+
+    #[test]
+    fn plural_counts_with_and_without_an_s() {
+        assert_eq!(plural(1, "file"), "1 file");
+        assert_eq!(plural(0, "file"), "0 files");
+        assert_eq!(plural(7, "passage"), "7 passages");
+    }
+
+    #[test]
+    fn summary_lists_skips_with_a_plural_count() {
+        let report = SyncReport {
+            files_read: 0,
+            passages: 0,
+            skipped: vec![("a.md".to_owned(), "empty".to_owned())],
+        };
+        assert!(sync_summary(&report).ends_with("Skipped 1 file: a.md (empty)."));
     }
 }

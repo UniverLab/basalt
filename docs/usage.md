@@ -52,7 +52,7 @@ With `--json`, the output is one document:
 
 `found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`.
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `internal`. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 

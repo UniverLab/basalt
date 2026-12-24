@@ -159,7 +159,10 @@ pub fn file_sha256(path: &Path) -> io::Result<String> {
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        let chunk = buffer
+            .get(..read)
+            .ok_or_else(|| io::Error::other("read more bytes than the buffer holds"))?;
+        hasher.update(chunk);
     }
     Ok(hasher
         .finalize()

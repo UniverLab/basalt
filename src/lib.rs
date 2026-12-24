@@ -3,6 +3,16 @@
 //! All behaviour lives here and knows nothing about terminals. The `basalt-rag`
 //! binary only parses arguments and prints.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )
+)]
+
 pub mod chunk;
 pub mod config;
 pub mod embed;
@@ -10,7 +20,10 @@ pub mod error;
 pub mod fuse;
 pub mod index;
 pub mod init;
+pub mod plan;
 pub mod query;
+#[allow(unsafe_code)]
+pub mod sqlite_ext;
 pub mod sync;
 pub mod vectors;
 

@@ -12,6 +12,7 @@ use crate::config::{self, Config};
 use crate::embed::{self, fetch::HttpFetcher, Embedder};
 use crate::error::Result;
 use crate::index::{Entry, Index};
+use crate::plan::Limits;
 use crate::Progress;
 
 /// Passages per call to the embedder; progress is reported after each.
@@ -53,7 +54,7 @@ pub fn sync_with(
     let mut entries = Vec::new();
     for item in walk(root) {
         match item {
-            Ok(path) => index_file(root, &path, &config, &mut report, &mut entries),
+            Ok(path) => index_file(root, &path, &config, &mut report, &mut entries)?,
             Err((path, reason)) => report.skipped.push((relative(root, &path), reason)),
         }
     }
@@ -92,8 +93,14 @@ pub fn eta(elapsed: Duration, done: usize, total: usize) -> Option<u64> {
     if done == 0 || done > total {
         return None;
     }
-    let per_passage = elapsed.as_secs_f64() / done as f64;
-    Some((per_passage * (total - done) as f64).round() as u64)
+    // Milliseconds per passage so far, times the passages left, rounded to whole seconds.
+    let left = u128::try_from(total - done).ok()?;
+    let done = u128::try_from(done).ok()?;
+    let per_second = elapsed.as_millis().checked_mul(left)?;
+    let seconds = per_second
+        .checked_add(done * 500)?
+        .checked_div(done * 1000)?;
+    u64::try_from(seconds).ok()
 }
 
 /// Files under `root` in a stable order; dot-folders such as `.basalt` are skipped.
@@ -129,32 +136,45 @@ fn index_file(
     config: &Config,
     report: &mut SyncReport,
     entries: &mut Vec<Entry>,
-) {
+) -> Result<()> {
     let file = relative(root, path);
     let markdown = match kind_of(path) {
         Some(markdown) => markdown,
-        None => return skip(report, file, "unsupported type"),
+        None => {
+            skip(report, file, "unsupported type");
+            return Ok(());
+        }
     };
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(err) => return skip(report, file, &format!("unreadable: {err}")),
+        Err(err) => {
+            skip(report, file, &format!("unreadable: {err}"));
+            return Ok(());
+        }
     };
     let Ok(text) = String::from_utf8(bytes) else {
-        return skip(report, file, "not UTF-8");
+        skip(report, file, "not UTF-8");
+        return Ok(());
     };
     if text.trim().is_empty() {
-        return skip(report, file, "empty");
+        skip(report, file, "empty");
+        return Ok(());
     }
+    let limits = Limits {
+        max_chars: config.max_passage_chars,
+        overlap_chars: config.overlap_chars,
+    };
     let passages: Vec<Passage> = if markdown {
-        chunk_markdown(&text, config)
+        chunk_markdown(&text, &limits)?
     } else {
-        chunk_text(&text, config)
+        chunk_text(&text, &limits)?
     };
     report.files_read += 1;
     entries.extend(passages.into_iter().map(|passage| Entry {
         file: file.clone(),
         passage,
     }));
+    Ok(())
 }
 
 /// `Some(true)` for Markdown, `Some(false)` for plain text, `None` for anything else.

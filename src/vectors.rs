@@ -3,8 +3,6 @@
 //! Vectors use the `vec0` table of the `sqlite-vec` extension, compiled into the
 //! binary. Each vector shares the rowid of its passage in the `passages` table.
 
-use std::sync::Once;
-
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::embed::DIMENSIONS;
@@ -12,25 +10,6 @@ use crate::error::Result;
 
 /// Key in the `meta` table that holds the model which made the vectors.
 pub const MODEL_KEY: &str = "embedding_model";
-
-/// Makes every connection opened from now on load `sqlite-vec`. Safe to call repeatedly.
-pub fn register_extension() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: `sqlite3_vec_init` is the extension's documented entry point with the
-        // signature SQLite expects for an auto-extension; the function pointer is only
-        // transmuted to the callback type that `sqlite3_auto_extension` takes.
-        type EntryPoint = unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::ffi::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::ffi::c_int;
-        unsafe {
-            let entry: EntryPoint = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-            rusqlite::ffi::sqlite3_auto_extension(Some(entry));
-        }
-    });
-}
 
 /// Creates the vector table and the metadata table if they are missing.
 pub fn create_tables(conn: &Connection) -> Result<()> {

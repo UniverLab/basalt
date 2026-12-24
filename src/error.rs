@@ -23,6 +23,8 @@ pub enum Error {
     Model(String),
     /// A model file could not be downloaded. The message names the file and the address.
     Network { message: String },
+    /// A state the code cannot reach: a bug in Basalt. The message says what failed.
+    Internal(String),
     /// The index was built with another model than `basalt.toml` names.
     ModelMismatch {
         stored: Option<String>,
@@ -46,6 +48,7 @@ impl Error {
             Self::Model(_) => "model",
             Self::Network { .. } => "network",
             Self::ModelMismatch { .. } => "model_mismatch",
+            Self::Internal(_) => "internal",
         }
     }
 }
@@ -77,6 +80,10 @@ impl fmt::Display for Error {
                 "The index could not be used: {message}. Run `basalt-rag sync` to build or rebuild it."
             ),
             Self::Model(message) | Self::Network { message } => write!(f, "{message}"),
+            Self::Internal(message) => write!(
+                f,
+                "Basalt hit an internal error: {message}. Please report it with the command you ran."
+            ),
             Self::ModelMismatch { stored, configured } => write!(
                 f,
                 "The index was built with {}, but basalt.toml names {configured}. Run `basalt-rag sync` to embed the passages again with it, or query with `--mode words`.",

@@ -83,8 +83,19 @@ impl OnnxEmbedder {
             ])
         }
         .map_err(run_err)?;
-        let (out_shape, data) = outputs[0].try_extract_tensor::<f32>().map_err(run_err)?;
-        let dims = out_shape.iter().map(|&d| d as usize).collect::<Vec<_>>();
+        let first = outputs
+            .iter()
+            .next()
+            .map(|(_, value)| value)
+            .ok_or_else(|| Error::Model("the model returned no output".to_owned()))?;
+        let (out_shape, data) = first.try_extract_tensor::<f32>().map_err(run_err)?;
+        let dims = out_shape
+            .iter()
+            .map(|&d| {
+                usize::try_from(d)
+                    .map_err(|_| Error::Model(format!("the model returned a dimension of {d}")))
+            })
+            .collect::<Result<Vec<_>>>()?;
         pool(data, &dims, &mask)
     }
 }
@@ -135,27 +146,38 @@ pub fn pool(data: &[f32], dims: &[usize], mask: &[i64]) -> Result<Vec<Vec<f32>>>
             "the model output does not match its input".to_owned(),
         ));
     }
-    Ok((0..batch)
-        .map(|b| {
-            let mut sum = vec![0.0_f32; width];
-            let mut count = 0.0_f32;
-            for t in 0..tokens {
-                if mask[b * tokens + t] == 0 {
-                    continue;
-                }
-                count += 1.0;
-                let row = &data[(b * tokens + t) * width..(b * tokens + t + 1) * width];
-                sum.iter_mut().zip(row).for_each(|(s, v)| *s += v);
-            }
-            let count = count.max(1.0);
-            sum.iter_mut().for_each(|s| *s /= count);
-            let norm = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if norm > 0.0 {
-                sum.iter_mut().for_each(|v| *v /= norm);
-            }
-            sum
-        })
-        .collect())
+    (0..batch)
+        .map(|b| pooled_row(data, mask, b, tokens, width))
+        .collect()
+}
+
+/// The mean of the unmasked token vectors of one sentence, scaled to unit length.
+fn pooled_row(
+    data: &[f32],
+    mask: &[i64],
+    b: usize,
+    tokens: usize,
+    width: usize,
+) -> Result<Vec<f32>> {
+    let short = || Error::Model("the model output does not match its input".to_owned());
+    let mut sum = vec![0.0_f32; width];
+    let mut count = 0.0_f32;
+    for t in 0..tokens {
+        let at = b * tokens + t;
+        if *mask.get(at).ok_or_else(short)? == 0 {
+            continue;
+        }
+        count += 1.0;
+        let row = data.get(at * width..(at + 1) * width).ok_or_else(short)?;
+        sum.iter_mut().zip(row).for_each(|(s, v)| *s += v);
+    }
+    let count = count.max(1.0);
+    sum.iter_mut().for_each(|s| *s /= count);
+    let norm = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        sum.iter_mut().for_each(|v| *v /= norm);
+    }
+    Ok(sum)
 }
 
 #[cfg(test)]
@@ -176,5 +198,41 @@ mod tests {
     fn pooling_rejects_a_shape_that_does_not_match() {
         assert!(pool(&[1.0, 2.0], &[1, 2, 2], &[1, 1]).is_err());
         assert!(pool(&[1.0], &[1, 1], &[1]).is_err());
+    }
+
+    #[test]
+    fn pooling_a_fully_masked_row_gives_zeros_not_nan() {
+        let vectors = pool(&[5.0, 5.0], &[1, 2, 1], &[0, 0]).unwrap();
+        assert_eq!(vectors, vec![vec![0.0]]);
+        assert!(vectors[0][0].is_finite());
+    }
+
+    #[test]
+    fn pooling_keeps_each_batch_row_apart() {
+        // Two rows of one token and one dim: row 0 is [3], row 1 is [4].
+        let vectors = pool(&[3.0, 4.0], &[2, 1, 1], &[1, 1]).unwrap();
+        assert_eq!(vectors.len(), 2);
+        assert!((vectors[0][0] - 1.0).abs() < 1e-6);
+        assert!((vectors[1][0] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pooling_refuses_a_mask_of_the_wrong_length() {
+        let result = pool(&[1.0, 2.0], &[1, 2, 1], &[1]);
+        assert!(matches!(result, Err(Error::Model(_))));
+    }
+
+    #[test]
+    fn pooled_row_refuses_data_shorter_than_its_mask() {
+        let result = pooled_row(&[1.0], &[1, 1], 0, 2, 1);
+        assert!(matches!(result, Err(Error::Model(_))));
+        let missing_mask = pooled_row(&[1.0, 2.0], &[1], 0, 2, 1);
+        assert!(matches!(missing_mask, Err(Error::Model(_))));
+    }
+
+    #[test]
+    fn load_error_says_the_model_could_not_be_loaded() {
+        let text = load_err("file not found").to_string();
+        assert_eq!(text, "the model could not be loaded: file not found");
     }
 }

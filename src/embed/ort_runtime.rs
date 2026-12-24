@@ -156,4 +156,62 @@ mod tests {
             std::path::Path::new("/home/someone/.basalt/ort")
         );
     }
+
+    /// Writes a gzipped tarball holding one entry named `entry` with `body` as its contents.
+    #[cfg(target_os = "linux")]
+    fn tarball(path: &std::path::Path, entry: &str, body: &[u8]) {
+        let file = std::fs::File::create(path).expect("archive file");
+        let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut builder = tar::Builder::new(gzip);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(body.len()).expect("a small body"));
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, entry, body)
+            .expect("entry written");
+        builder
+            .into_inner()
+            .expect("tar finished")
+            .finish()
+            .expect("gzip finished");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_shared_object_is_copied_out_of_a_nested_entry() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("runtime.tgz");
+        let entry = format!("onnxruntime-linux-x64-1.24.2/lib/{SO_ENTRY}");
+        tarball(&archive, &entry, b"library bytes");
+        let dest = dir.path().join("libonnxruntime.so.download");
+        extract_library(&archive, &dest).expect("the library is extracted");
+        assert_eq!(
+            std::fs::read(&dest).expect("extracted file"),
+            b"library bytes"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_archive_without_the_shared_object_is_refused_with_advice() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("runtime.tgz");
+        tarball(&archive, "onnxruntime/lib/other.so", b"not it");
+        let err =
+            extract_library(&archive, &dir.path().join("out")).expect_err("the library is missing");
+        assert!(
+            matches!(&err, crate::Error::Model(text) if text.contains(SO_ENTRY) && text.contains("sync")),
+            "{err}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_is_not_a_tarball_is_an_io_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("runtime.tgz");
+        std::fs::write(&archive, b"plainly not gzip").expect("fixture");
+        let err = extract_library(&archive, &dir.path().join("out")).expect_err("nothing to read");
+        assert!(matches!(err, crate::Error::Io { .. }), "{err}");
+    }
 }

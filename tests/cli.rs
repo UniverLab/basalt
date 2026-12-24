@@ -1,4 +1,13 @@
 //! Runs the real `basalt-rag` binary in temporary folders.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )
+)]
 
 use std::fs;
 use std::path::Path;
@@ -8,6 +17,7 @@ use basalt_rag::embed::fake::FakeEmbedder;
 use serde_json::Value;
 use tempfile::TempDir;
 
+#[cfg(test)]
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_basalt-rag"))
         .args(args)
@@ -16,16 +26,19 @@ fn run(dir: &Path, args: &[&str]) -> Output {
         .expect("basalt-rag runs")
 }
 
+#[cfg(test)]
 fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).expect("stdout is UTF-8")
 }
 
+#[cfg(test)]
 fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("stderr is UTF-8")
 }
 
 /// Builds a collection through the library with the fake embedder: the binary's
 /// `sync` would download the real model, which tests never do.
+#[cfg(test)]
 fn collection_with_note(note: &str) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
     basalt_rag::init(dir.path()).expect("init");
@@ -138,4 +151,40 @@ fn query_with_no_words_is_a_usage_error() {
     let dir = collection_with_note("Some words.\n");
     let output = run(dir.path(), &["query"]);
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn sync_with_an_unsupported_model_fails_before_any_download() {
+    let dir = collection_with_note("Some words.\n");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "model = \"someone/other-model\"\n",
+    )
+    .expect("config rewritten");
+    let output = run(dir.path(), &["sync"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("someone/other-model is not supported"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(stdout(&output).is_empty(), "stdout: {}", stdout(&output));
+}
+
+#[test]
+fn hybrid_query_refuses_an_index_built_with_another_model() {
+    let dir = collection_with_note("The gearbox needs oil.\n");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "model = \"someone/other-model\"\n",
+    )
+    .expect("config rewritten");
+    let output = run(dir.path(), &["query", "gearbox"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("sync"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(stdout(&output).is_empty(), "stdout: {}", stdout(&output));
 }

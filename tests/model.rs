@@ -1,4 +1,13 @@
 //! Downloads and runs the real model. Ignored by default: run with `cargo test -- --ignored`.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )
+)]
 
 use basalt_rag::embed::fetch::HttpFetcher;
 use basalt_rag::embed::{self, Embedder, DIMENSIONS, MODEL_ID};

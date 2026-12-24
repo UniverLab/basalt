@@ -1,0 +1,5 @@
+# Tests may unwrap, expect, panic and index; the rest of the lints apply to them too.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

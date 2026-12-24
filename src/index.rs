@@ -56,7 +56,7 @@ impl Index {
             path: dir.clone(),
             source,
         })?;
-        vectors::register_extension();
+        crate::sqlite_ext::register_extension();
         let conn = Connection::open(index_path(root))?;
         conn.execute_batch(SCHEMA)?;
         vectors::create_tables(&conn)?;
@@ -112,7 +112,7 @@ impl Index {
              ORDER BY bm25(passages) LIMIT ?2",
         )?;
         let rows = stmt
-            .query_map(params![expression, limit as i64], found_row)?
+            .query_map(params![expression, to_i64(limit)?], found_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -124,7 +124,9 @@ impl Index {
              WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance",
         )?;
         let ids = stmt
-            .query_map(params![vectors::encode(vector), k as i64], |row| row.get(0))?
+            .query_map(params![vectors::encode(vector), to_i64(k)?], |row| {
+                row.get(0)
+            })?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(ids)
     }
@@ -155,8 +157,8 @@ fn insert_passage(tx: &rusqlite::Transaction<'_>, entry: &Entry) -> Result<()> {
         params![
             entry.file,
             entry.passage.heading_path,
-            entry.passage.start_line as i64,
-            entry.passage.end_line as i64,
+            to_i64(entry.passage.start_line)?,
+            to_i64(entry.passage.end_line)?,
             entry.passage.text,
         ],
     )?;
@@ -170,10 +172,21 @@ fn found_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
             file: row.get(1)?,
             passage: Passage {
                 heading_path: row.get(2)?,
-                start_line: row.get::<_, i64>(3)? as usize,
-                end_line: row.get::<_, i64>(4)? as usize,
+                start_line: row_usize(row, 3)?,
+                end_line: row_usize(row, 4)?,
                 text: row.get(5)?,
             },
         },
     })
+}
+
+/// A count as the signed integer SQLite stores; a value that does not fit is an error.
+fn to_i64(n: usize) -> Result<i64> {
+    i64::try_from(n).map_err(|_| Error::Db(format!("the number {n} is too large for the index")))
+}
+
+/// A stored line number read back as `usize`; a negative value is a damaged index.
+fn row_usize(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<usize> {
+    let value: i64 = row.get(column)?;
+    usize::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
 }
