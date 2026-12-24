@@ -1,6 +1,6 @@
 # Using basalt-rag
 
-`basalt-rag` turns a folder of notes into a collection you can search by words.
+`basalt-rag` turns a folder of notes into a collection you can search by words and by meaning.
 
 ## Start a collection
 
@@ -21,7 +21,7 @@ basalt-rag sync
 
 The collection reads every `.md` and `.txt` file under its folder (dot-folders are skipped) and stores the passages in `.basalt/index.db`. It ends with one line: how many files were read, how many passages were stored, and which files were skipped and why.
 
-`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While a large folder is embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable.
+`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. Every `sync` embeds all passages again. While they are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable.
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `max_passage_chars`.
 
@@ -42,7 +42,7 @@ basalt-rag query "calibracion" --mode words --json
 
 Each result shows its file (relative to the collection), its heading path, its lines and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
 
-Meaning and hybrid search need the model that `sync` used. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
+Meaning and hybrid search need the model that `sync` used. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
 With `--json`, the output is one document:
 
@@ -64,6 +64,6 @@ overlap_chars = 200       # characters repeated at the start of the next passage
 model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vectors
 ```
 
-`max_passage_chars` must be above 0, and `overlap_chars` must be smaller than it. Otherwise `sync` stops with a `config` error that names the file. `query` reads the index only, so it does not check these settings.
+`max_passage_chars` must be above 0, and `overlap_chars` must be smaller than it. `model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. `query` reads the index only, so it does not check these settings, but meaning and hybrid search do compare `model` with the index (see above).
 
 Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basalt.toml`.
