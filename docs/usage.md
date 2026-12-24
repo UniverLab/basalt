@@ -121,7 +121,7 @@ For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `
 
 `found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`, `eval`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `bad_limit`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`, `eval`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
@@ -147,7 +147,7 @@ It runs the three modes (`words`, `meaning`, `hybrid`) and reports, for each one
 
 - `--failures` lists the questions whose expected source did not appear in the first k hybrid results, with the sources missing and the files that came back instead.
 - `--json` prints the same numbers as one document (`json_version` 1), with the failures always included.
-- `--min-recall` makes the command fail with exit code 1 when hybrid recall@k is below the value, for use in CI. The message gives the recall it reached.
+- `--min-recall` makes the command fail with exit code 1 when hybrid recall@k is below the value, for use in CI. The message gives the recall it reached. It fails too when no question is answered, because recall cannot be checked then.
 
 `eval` changes nothing. It does not sync the folder, and it does not write the index; when changed files are not in the index yet, it says so, and the numbers come from the index as it is. Run `basalt-rag sync` first to measure the current notes. The same questions over the same index give the same numbers every run. Meaning and hybrid need the model, which is loaded as for `query`.
 
