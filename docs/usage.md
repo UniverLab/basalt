@@ -251,6 +251,22 @@ It runs the three modes (`words`, `meaning`, `hybrid`) and reports, for each one
 
 When `rerank` is on in `basalt.toml`, `eval` adds one more row, `reranked`: hybrid search with the second pass, scored the same way. Its line also gives the median and the 95th percentile of the query time, `query p50 … ms p95 … ms`, and the JSON row carries them as `p50_ms` and `p95_ms`. The times include the second pass, so the row shows what it costs. Without the second pass there is no such row and no timing.
 
+#### Choosing a configuration: `eval --matrix`
+
+`[eval.matrix]` lists the values to compare, one key per setting of `[chunk]`, `[embed]` or `[retrieve]`, written as `"section.key"`:
+
+```toml
+[eval.matrix]
+"chunk.strategy" = ["markdown", "fixed"]
+"retrieve.alpha" = [0.3, 0.5, 0.7]
+```
+
+`basalt-rag eval --matrix` measures every valid combination over the same questions and prints a table ordered by nDCG@k, then recall@k. Each combination is built in a temporary index under `.basalt/matrix/`, sharing the cache with the collection; the collection's own index does not change. Before it starts, the command prints the number of combinations, how many chunking and embedding settings are computed once and reused, and the estimated tokens to embed. A combination the settings check refuses is listed with its reason and not run.
+
+Combinations whose nDCG@k cannot be told apart from the first row (a paired bootstrap over the questions, 95 %, fixed seed) are marked `tied`. The winner is the tied row with the lowest median query time, rounded to 10 ms, then the smallest index. With fewer than 30 questions the table says the comparison is weak. More than 64 combinations need `--max-combinations N`. `--write` saves the winner into `basalt.toml`, keeping the comments; `--json` prints everything, with `json_version`, `k`, `questions`, `weak`, `invalid` and `combinations`.
+
+Query times come from one warm-up run per question and then three measured runs. An interrupted matrix continues from the combinations it finished when the same matrix is run again; the folder is removed when it completes. The matrix needs the collection in sync (`sync` first), and a remote `[embed]` asks for confirmation with the tokens and cost before it starts.
+
 Recall is the share of the expected sources found in the first k results. MRR is the mean of 1 divided by the rank of the first relevant result. nDCG rewards relevant results that rank higher, against a perfect ordering.
 
 ## Import from Canopy
@@ -331,7 +347,7 @@ top_k = 5                     # results a query prints (parents with `[chunk] pa
 rerank = "none"               # "none", or "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1" to read the best results again
 rerank_candidates = 50        # how many results of the chosen mode the second pass reads, from 5 to 200
 
-[eval]                        # no keys yet
+[eval]                        # matrix = values to compare, see eval --matrix
 ```
 
 ### Remote embedding services

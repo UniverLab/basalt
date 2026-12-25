@@ -34,6 +34,7 @@ use basalt_rag::{
     collection_root, collections, error_json, multi, problem_error_json, sync, to_json,
     CollectionHit, Error, Freshness, InitOutcome, Mode, Result,
 };
+mod matrix_cmd;
 mod watch_cmd;
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -203,6 +204,15 @@ enum Command {
         /// Environment whose index is measured
         #[arg(long, value_name = "NAME")]
         env: Option<String>,
+        /// Measure every combination of [eval.matrix] and name the winner
+        #[arg(long, conflicts_with_all = ["failures", "min_recall"])]
+        matrix: bool,
+        /// With --matrix: run more than 64 combinations, up to this number
+        #[arg(long, value_name = "N", requires = "matrix", value_parser = parse_limit)]
+        max_combinations: Option<usize>,
+        /// With --matrix: save the winner's settings into basalt.toml
+        #[arg(long, requires = "matrix")]
+        write: bool,
     },
     /// Serve the collections to an agent over MCP (standard input and output), or print the
     /// configuration to paste for a client with `--config`
@@ -340,8 +350,23 @@ fn run(command: Command) -> Result<ExitCode> {
             json,
             min_recall,
             env,
+            matrix,
+            max_combinations,
+            write,
         } => {
-            cmd_eval(set, k, failures, json, min_recall, env.as_deref()).map(|()| ExitCode::SUCCESS)
+            if matrix {
+                let options = matrix_cmd::MatrixOptions {
+                    set,
+                    k,
+                    json,
+                    max_combinations,
+                    write,
+                };
+                matrix_cmd::cmd_matrix(options, env.as_deref()).map(|()| ExitCode::SUCCESS)
+            } else {
+                cmd_eval(set, k, failures, json, min_recall, env.as_deref())
+                    .map(|()| ExitCode::SUCCESS)
+            }
         }
         Command::Mcp {
             config: Some(client),

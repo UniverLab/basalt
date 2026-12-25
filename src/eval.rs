@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::freshness;
 use crate::init::state_dir;
 use crate::pipeline;
-use crate::query::{query_with, Hit, Mode, Models};
+use crate::query::{query_at, Ask, Hit, Mode, Models};
 use crate::rerank::Reranker;
 use crate::summary::plural;
 
@@ -98,6 +98,9 @@ pub struct Report {
     pub unindexed: usize,
     pub modes: Vec<ModeScore>,
     pub failures: Vec<Failure>,
+    /// nDCG@k of each answered question, in file order, for the row named by
+    /// [`primary_name`]. The matrix pairs these between combinations.
+    pub ndcg_per_question: Vec<f64>,
 }
 
 impl Report {
@@ -390,14 +393,64 @@ pub fn run_in(
     reranker: Option<&dyn Reranker>,
 ) -> Result<Report> {
     let questions = parse_qa(qa)?;
-    let store = pipeline::open_existing(&state_dir(root, env))?;
-    let indexed = indexed_paths(store.as_ref())?;
     let config = config::load_env(root, env)?;
+    let mut report = score(
+        root,
+        &state_dir(root, env),
+        &config,
+        &questions,
+        k,
+        embedder,
+        reranker,
+    )?;
+    report.pending = freshness::pending_in(root, env)?;
+    Ok(report)
+}
+
+/// The name of the row a configuration is judged by: its own mode, or the reranked hybrid row
+/// when a second pass reads the results.
+#[must_use]
+pub fn primary_name(retrieve: &config::Retrieve, reranked: bool) -> String {
+    if reranked {
+        "reranked".to_owned()
+    } else {
+        retrieve.mode.clone()
+    }
+}
+
+fn primary_index(rows: &[Row], name: &str) -> usize {
+    rows.iter()
+        .position(|row| {
+            let row_name = if row.reranked {
+                "reranked"
+            } else {
+                row.mode.name()
+            };
+            row_name == name
+        })
+        .unwrap_or(rows.len().saturating_sub(1))
+}
+
+/// Scores `questions` against the index in `state`, searched with the settings `config`. The
+/// report's `pending` is left at 0; the caller that knows the collection fills it in.
+pub fn score(
+    root: &Path,
+    state: &Path,
+    config: &config::Config,
+    questions: &[Question],
+    k: usize,
+    embedder: &mut dyn Embedder,
+    reranker: Option<&dyn Reranker>,
+) -> Result<Report> {
+    let store = pipeline::open_existing(state)?;
+    let indexed = indexed_paths(store.as_ref())?;
     let rows = rows(reranker.is_some());
+    let primary = primary_index(&rows, &primary_name(&config.retrieve, reranker.is_some()));
     let mut sums = vec![Sums::default(); rows.len()];
     let mut failures = Vec::new();
+    let mut ndcg_per_question = Vec::new();
     let mut answered = 0;
-    for question in &questions {
+    for question in questions {
         let expected: Vec<Source> = question
             .expected_sources
             .iter()
@@ -413,15 +466,24 @@ pub fn run_in(
             continue;
         }
         answered += 1;
-        for (total, row) in sums.iter_mut().zip(&rows) {
+        for (index, (total, row)) in sums.iter_mut().zip(&rows).enumerate() {
             let models = Models {
                 embedder: Some(&mut *embedder),
                 reranker: reranker.filter(|_| row.reranked),
             };
             let started = Instant::now();
-            let hits = query_with(root, env, &question.query, row.mode, &filter, k, models)?;
+            let ask = Ask {
+                text: &question.query,
+                mode: row.mode,
+                filter: &filter,
+                limit: k,
+            };
+            let hits = query_at(root, state, config, ask, models)?;
             total.times.push(elapsed_ms(started));
             let judgment = judge(&hits, &expected, k);
+            if index == primary {
+                ndcg_per_question.push(judgment.ndcg);
+            }
             total.add(&judgment);
             if row.mode == Mode::Hybrid && !row.reranked && !judgment.uncredited.is_empty() {
                 failures.push(Failure {
@@ -438,17 +500,18 @@ pub fn run_in(
         .map(|(total, row)| total.mean(row, answered))
         .collect();
     Ok(Report {
-        model: config.embed.model,
+        model: config.embed.model.clone(),
         max_passage_chars: config.chunk.max_passage_chars,
         overlap_chars: config.chunk.overlap_chars,
         passages: store.counts()?.passages,
-        pending: freshness::pending_in(root, env)?,
+        pending: 0,
         k,
         questions: questions.len(),
         answered,
         unindexed: questions.len() - answered,
         modes,
         failures,
+        ndcg_per_question,
     })
 }
 

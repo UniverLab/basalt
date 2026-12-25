@@ -196,12 +196,32 @@ fn sync_locked_with(
     runner: &PdfRunner,
 ) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
+    sync_into(
+        root,
+        &state_dir(root, env),
+        &config,
+        embedder,
+        progress,
+        runner,
+    )
+}
+
+/// Brings the index in `state` up to date with the folder of `root`, split and embedded as
+/// `config` says. The collection's own index is `state_dir(root, env)`; the matrix of
+/// `eval --matrix` gives its own temporary `state`. The caller holds any lock.
+pub fn sync_into(
+    root: &Path,
+    state: &Path,
+    config: &config::Config,
+    embedder: &mut dyn Embedder,
+    progress: &mut dyn FnMut(Progress),
+    runner: &PdfRunner,
+) -> Result<SyncReport> {
     if embedder.dimensions() == 0 {
         // A remote service whose size was not configured tells it in its first answer.
         embedder.embed_passages(&[" "])?;
     }
-    let (mut store, rebuilt) =
-        pipeline::open_for_sync_sized(&state_dir(root, env), embedder.dimensions())?;
+    let (mut store, rebuilt) = pipeline::open_for_sync_sized(state, embedder.dimensions())?;
     let source = pipeline::source(root, &config.source);
     let parser = pipeline::parser(root, runner);
     let chunker = pipeline::chunker();

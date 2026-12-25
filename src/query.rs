@@ -84,17 +84,50 @@ pub fn query_with(
     limit: usize,
     models: Models<'_>,
 ) -> Result<Vec<Hit>> {
+    let state = state_dir(root, env);
+    let config = config::load_env(root, env)?;
+    let ask = Ask {
+        text,
+        mode,
+        filter,
+        limit,
+    };
+    query_at(root, &state, &config, ask, models)
+}
+
+/// What a search asks for: the text, the mode, the condition and how many results.
+#[derive(Clone, Copy)]
+pub struct Ask<'a> {
+    pub text: &'a str,
+    pub mode: Mode,
+    pub filter: &'a Filter,
+    pub limit: usize,
+}
+
+/// Like [`query_with`], over the index in `state` and with the settings `config` (the matrix
+/// of `eval --matrix` searches its temporary indexes this way).
+pub fn query_at(
+    root: &Path,
+    state: &Path,
+    config: &config::Config,
+    ask: Ask<'_>,
+    models: Models<'_>,
+) -> Result<Vec<Hit>> {
+    let Ask {
+        text,
+        mode,
+        filter,
+        limit,
+    } = ask;
     if match_expression(text).is_none() {
         return Err(Error::EmptyQuery);
     }
-    let state = state_dir(root, env);
-    let store = pipeline::open_existing(&state)?;
-    let config = config::load_env(root, env)?;
+    let store = pipeline::open_existing(state)?;
     let Models { embedder, reranker } = models;
     let vector = if mode == Mode::Words {
         None
     } else {
-        verify_model_in(&config.embed, &state)?;
+        verify_model_in(&config.embed, state)?;
         let embedder = embedder.ok_or_else(|| {
             Error::Model("this search needs the embedding model, which was not loaded".to_owned())
         })?;

@@ -8,6 +8,7 @@ pub mod env;
 pub mod read;
 pub mod render;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -194,9 +195,14 @@ pub struct Retrieve {
     pub rerank_candidates: usize,
 }
 
-/// `[eval]`: no keys yet.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Eval {}
+/// `[eval]`: `matrix`, the values each setting takes in `eval --matrix`. The keys are
+/// `section.key` (`"chunk.strategy"`), with `section` one of `chunk`, `embed` or `retrieve`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Eval {
+    /// Written only when there is a matrix, so the printed settings stay as short as before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub matrix: BTreeMap<String, Vec<toml::Value>>,
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -235,7 +241,7 @@ impl Default for Config {
                 rerank: crate::rerank::NONE.to_owned(),
                 rerank_candidates: 50,
             },
-            eval: Eval {},
+            eval: Eval::default(),
         }
     }
 }

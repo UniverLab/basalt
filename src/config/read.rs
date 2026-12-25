@@ -83,7 +83,7 @@ fn base(path: &Path, table: &Table) -> Result<Config> {
         None => defaults.retrieve,
     };
     let eval = match section(path, table, "eval")? {
-        Some(t) => empty(path, "eval", t).map(|()| Eval {})?,
+        Some(t) => eval(path, t)?,
         None => defaults.eval,
     };
     Ok(Config {
@@ -161,6 +161,43 @@ fn check_keys(path: &Path, section: &str, table: &Table, allowed: &[&str]) -> Re
         }
     }
     Ok(())
+}
+
+/// `[eval]`: only `matrix`. Each key is `section.key` of `[chunk]`, `[embed]` or `[retrieve]`
+/// and holds a non-empty array of values; the values themselves are checked per combination.
+fn eval(path: &Path, table: &Table) -> Result<Eval> {
+    check_keys(path, "[eval]", table, &["matrix"])?;
+    let Some(value) = table.get("matrix") else {
+        return Ok(Eval::default());
+    };
+    let Value::Table(axes) = value else {
+        return Err(fail(path, "[eval.matrix] must be a table"));
+    };
+    let mut matrix = BTreeMap::new();
+    for (key, value) in axes {
+        let named = key.split_once('.').filter(|(section, name)| {
+            matches!(*section, "chunk" | "embed" | "retrieve") && !name.is_empty()
+        });
+        if named.is_none() {
+            return Err(fail(path, format!(
+                "[eval.matrix] key \"{key}\" must name a setting of [chunk], [embed] or [retrieve], such as \"chunk.strategy\""
+            )));
+        }
+        let Value::Array(values) = value else {
+            return Err(fail(
+                path,
+                format!("[eval.matrix] \"{key}\" must be an array of values"),
+            ));
+        };
+        if values.is_empty() {
+            return Err(fail(
+                path,
+                format!("[eval.matrix] \"{key}\" lists no value"),
+            ));
+        }
+        matrix.insert(key.clone(), values.clone());
+    }
+    Ok(Eval { matrix })
 }
 
 fn empty(path: &Path, name: &str, table: &Table) -> Result<()> {

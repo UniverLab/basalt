@@ -32,6 +32,7 @@ pub mod import;
 pub mod index;
 pub mod init;
 pub mod lock;
+pub mod matrix;
 pub mod mcp;
 pub mod migrate;
 pub mod multi;
