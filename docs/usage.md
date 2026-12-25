@@ -41,6 +41,8 @@ The collection reads the `.md`, `.txt` and `.pdf` files under its folder and kee
 
 `sync` ends with one line: how many files changed and were removed, how many passages were embedded, what the index holds, and which files were skipped and why.
 
+After an update of `basalt-rag`, an index made by the older version is upgraded in place the first time it is used, and your collection keeps answering. If it cannot be upgraded, the command says so, and the next `sync` builds the index again from the folder; nothing in the folder is changed. An index made by a newer version of `basalt-rag` is never changed: each command that needs it stops and asks you to update `basalt-rag`.
+
 `sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While new passages are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable. If you stop a `sync` part way, the next one carries on: the passages already embedded are kept. Changing `model` makes the next `sync` embed every passage again.
 
 Only one `sync` runs in a collection at a time. A second one waits about 10 seconds, then stops with a `busy` error.
@@ -150,6 +152,7 @@ What `status` looks for:
 - A changed or new file, or a deleted one: `out of date`, fixed by `sync`.
 - An index made with another model, or with other `max_passage_chars` or `overlap_chars` than `basalt.toml` asks for: `out of date`, fixed by `sync`.
 - An index made by an older version of Basalt: `out of date`, fixed by `sync`.
+- An index made by a newer version of Basalt: `broken`, fixed by updating `basalt-rag`. The index is readable, so it is not the "cannot be read" case below; it is left untouched.
 - A `basalt.toml` that does not parse, a `model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
 - Files that were skipped, with the reason, and files that produced no passages (empty ones, for example): listed, but they do not change the verdict, which stays `ready`.
 

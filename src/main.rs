@@ -269,6 +269,9 @@ fn cmd_sync() -> Result<()> {
     }
     let mut progress = ProgressPrinter::default();
     let report = sync(&root, &mut |event| progress.print(&event))?;
+    if report.rebuilt {
+        println!("The index was made by an older version and could not be upgraded, so it was rebuilt from the folder.");
+    }
     println!("{}", sync_summary(&report));
     Ok(())
 }
@@ -468,6 +471,7 @@ mod tests {
                 ("pic.png".to_owned(), "unsupported type".to_owned()),
                 ("empty.txt".to_owned(), "empty".to_owned()),
             ],
+            rebuilt: false,
         };
         let line = sync_summary(&report);
         assert_eq!(line.lines().count(), 1, "summary: {line}");

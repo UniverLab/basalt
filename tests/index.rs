@@ -14,6 +14,7 @@ use std::fs;
 use basalt_rag::chunk::Passage;
 use basalt_rag::embed::DIMENSIONS;
 use basalt_rag::index::{index_path, sha256_hex, Commit, Entry, FileRecord, Index};
+use basalt_rag::migrate::Layout;
 use basalt_rag::Error;
 use tempfile::TempDir;
 
@@ -242,5 +243,5 @@ fn empty_files_lists_read_files_without_passages_and_the_chunking_is_stored() {
         read.chunking().expect("chunking").as_deref(),
         Some("max_passage_chars=1600;overlap_chars=200")
     );
-    assert!(read.layout_is_current());
+    assert_eq!(read.layout().expect("layout"), Layout::Current);
 }

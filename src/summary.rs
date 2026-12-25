@@ -59,6 +59,7 @@ mod tests {
                 ("pic.png".to_owned(), "unsupported type".to_owned()),
                 ("empty.txt".to_owned(), "empty".to_owned()),
             ],
+            rebuilt: false,
         };
         let line = sync_summary(&report);
         assert_eq!(line.lines().count(), 1, "summary: {line}");

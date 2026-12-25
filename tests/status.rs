@@ -224,3 +224,44 @@ fn a_model_this_version_does_not_support_is_broken() {
     assert_eq!(report.exit_code(), 1);
     assert!(report.problems[0].message.contains("other/model"));
 }
+
+/// Sets the layout version the index records, to show a layout other than this build's.
+#[cfg(test)]
+fn set_layout_version(root: &Path, version: &str) {
+    rusqlite::Connection::open(index_path(root))
+        .expect("index opens")
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            rusqlite::params![version],
+        )
+        .expect("version set");
+}
+
+#[test]
+fn an_older_layout_is_out_of_date_with_the_sync_fix() {
+    let dir = synced_collection();
+    set_layout_version(dir.path(), "2");
+    let home = TempDir::new().expect("home");
+    let report = report_of(&dir, &home);
+    assert_eq!(report.verdict(), Verdict::OutOfDate);
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.problems[0].fix, "basalt-rag sync");
+    assert!(report.problems[0].message.contains("older version"));
+}
+
+#[test]
+fn a_newer_layout_is_broken_with_the_update_fix_and_changes_nothing() {
+    let dir = synced_collection();
+    set_layout_version(dir.path(), "4");
+    let before = fs::read(index_path(dir.path())).expect("index bytes");
+    let home = TempDir::new().expect("home");
+    let report = report_of(&dir, &home);
+    assert_eq!(report.verdict(), Verdict::Broken);
+    assert_eq!(report.exit_code(), 1);
+    assert_eq!(report.problems[0].fix, "update basalt-rag");
+    assert!(report.problems[0].message.contains("newer version"));
+    assert_eq!(
+        fs::read(index_path(dir.path())).expect("index bytes"),
+        before
+    );
+}

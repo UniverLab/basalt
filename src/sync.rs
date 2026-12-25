@@ -44,6 +44,9 @@ pub struct SyncReport {
     pub removed: usize,
     /// Relative path and reason, for every file that was not indexed.
     pub skipped: Vec<(String, String)>,
+    /// Whether the index was built again from the folder, because an older index could not
+    /// be upgraded.
+    pub rebuilt: bool,
 }
 
 /// Reads every Markdown and plain text file under `root`, embeds what is new and brings
@@ -106,7 +109,7 @@ fn sync_locked_with(
 ) -> Result<SyncReport> {
     let config = config::load(root)?;
     let (candidates, mut skipped) = scan::scan(root, &config);
-    let mut index = Index::open_for_sync(root)?;
+    let (mut index, rebuilt) = Index::open_for_sync(root)?;
     let model = embedder.model_id().to_owned();
     let chunking = config::chunking_text(&config);
     // A different model means every vector is stale, and other passage settings mean every
@@ -130,6 +133,7 @@ fn sync_locked_with(
         changed: plan.changed.len(),
         removed: plan.removed.len(),
         skipped,
+        rebuilt,
     })
 }
 

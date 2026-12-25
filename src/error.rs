@@ -27,6 +27,8 @@ pub enum Error {
     Internal(String),
     /// Another sync is running in this collection, and this one did not wait for it.
     Busy,
+    /// The index was made by a newer Basalt. It is left untouched; this build cannot read it.
+    NewerIndex { path: PathBuf },
     /// The index was built with another model than `basalt.toml` names.
     ModelMismatch {
         stored: Option<String>,
@@ -65,7 +67,7 @@ impl Error {
             Self::EmptyQuery => "empty_query",
             Self::Io { .. } => "io",
             Self::Config { .. } => "config",
-            Self::Db(_) => "db",
+            Self::Db(_) | Self::NewerIndex { .. } => "db",
             Self::Model(_) => "model",
             Self::Network { .. } => "network",
             Self::ModelMismatch { .. } => "model_mismatch",
@@ -155,6 +157,11 @@ impl fmt::Display for Error {
             Self::Internal(message) => write!(
                 f,
                 "Basalt hit an internal error: {message}. Please report it with the command you ran."
+            ),
+            Self::NewerIndex { path } => write!(
+                f,
+                "The index at {} was made by a newer version of basalt-rag. Update basalt-rag; it was left untouched.",
+                path.display()
             ),
             Self::Busy => write!(
                 f,

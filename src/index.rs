@@ -12,14 +12,19 @@ use sha2::{Digest, Sha256};
 use crate::chunk::Passage;
 use crate::error::{Error, Result};
 use crate::init::INDEX_DIR;
+use crate::migrate::{self, Layout};
 use crate::vectors;
 
 /// File name of the index inside `.basalt/`.
 pub const INDEX_FILE: &str = "index.db";
 
-/// Layout version of the index. Version 3 adds the page columns of PDF passages; an index
-/// with any other version is rebuilt by `sync`.
-pub const SCHEMA_VERSION: &str = "3";
+/// Layout version of the index this build writes. Version 3 adds the page columns of PDF
+/// passages. An older index is upgraded in place (see [`upgrade`]); a newer one is
+/// left untouched.
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// What `open` says when an older index cannot be upgraded; `sync` then rebuilds it.
+const NOT_UPGRADED: &str = "the index format is older and could not be upgraded; run basalt-rag sync to rebuild it from the folder";
 
 /// How long a connection waits for a lock held by another process before it fails.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,7 +114,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 impl Index {
-    /// Opens the index, creating the file and its tables when they do not exist yet.
+    /// Opens the index, creating the file and its tables when they do not exist yet. An
+    /// older layout is upgraded first; a newer one fails and is left untouched.
     pub fn open(root: &Path) -> Result<Self> {
         let dir = root.join(INDEX_DIR);
         fs::create_dir_all(&dir).map_err(|source| Error::Io {
@@ -117,28 +123,41 @@ impl Index {
             source,
         })?;
         crate::sqlite_ext::register_extension();
-        let conn = Connection::open(index_path(root))?;
+        let mut conn = Connection::open(index_path(root))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        bring_up_to_date(&mut conn, &index_path(root))?;
         conn.execute_batch(SCHEMA)?;
         vectors::create_tables(&conn)?;
         conn.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
-            params![SCHEMA_VERSION],
+            params![SCHEMA_VERSION.to_string()],
         )?;
         Ok(Self { conn })
     }
 
-    /// Opens the index for `sync`. An index of another layout is deleted first: it is a
-    /// copy of the folder, so the next build recreates it.
-    pub fn open_for_sync(root: &Path) -> Result<Self> {
+    /// Opens the index for `sync`, and reports whether it was rebuilt. An older index that
+    /// cannot be upgraded is a copy of the folder: it is deleted and built again. A newer
+    /// index is never deleted; the call fails instead.
+    pub fn open_for_sync(root: &Path) -> Result<(Self, bool)> {
         let path = index_path(root);
-        if path.is_file() && !is_current(&path) {
+        if path.is_file() {
+            match file_layout(&path) {
+                Ok(Layout::Newer(_)) => return Err(Error::NewerIndex { path }),
+                Ok(Layout::Current) => return Ok((Self::open(root)?, false)),
+                Ok(Layout::Older(_)) => {
+                    if let Ok(index) = Self::open(root) {
+                        return Ok((index, false));
+                    }
+                }
+                Err(_) => {}
+            }
             fs::remove_file(&path).map_err(|source| Error::Io {
                 path: path.clone(),
                 source,
             })?;
+            return Ok((Self::open(root)?, true));
         }
-        Self::open(root)
+        Ok((Self::open(root)?, false))
     }
 
     /// Opens an existing index for reading only. It creates nothing and writes nothing, so
@@ -161,13 +180,9 @@ impl Index {
         Ok(Self { conn })
     }
 
-    /// Whether this index was built in the layout this build writes.
-    #[must_use]
-    pub fn layout_is_current(&self) -> bool {
-        matches!(
-            vectors::stored_meta(&self.conn, "schema_version"),
-            Ok(Some(version)) if version == SCHEMA_VERSION
-        )
+    /// The layout of this index: current, older, or newer than this build.
+    pub fn layout(&self) -> Result<Layout> {
+        read_layout(&self.conn)
     }
 
     /// The passage settings the index was split with, if any were recorded.
@@ -188,19 +203,14 @@ impl Index {
         Ok(paths)
     }
 
-    /// Opens an index that `sync` has already built; fails when there is none, or when
-    /// it was built in an older layout.
+    /// Opens an index that `sync` has already built, upgrading an older layout in place;
+    /// fails when there is none, or when it is newer than this build.
     pub fn open_existing(root: &Path) -> Result<Self> {
         if !index_path(root).is_file() {
             return Err(Error::Db(format!(
                 "there is no index yet at {}",
                 index_path(root).display()
             )));
-        }
-        if !is_current(&index_path(root)) {
-            return Err(Error::Db(
-                "index format is older; run basalt-rag sync".to_owned(),
-            ));
         }
         Self::open(root)
     }
@@ -354,21 +364,69 @@ impl Index {
     }
 }
 
-/// Whether the index file at `path` has the layout this build writes.
-fn is_current(path: &Path) -> bool {
-    let Ok(conn) = Connection::open(path) else {
-        return false;
-    };
-    let version: Option<String> = conn
-        .query_row(
+/// Reads the layout of the index behind `conn`. Reads only; nothing is written.
+fn read_layout(conn: &Connection) -> Result<Layout> {
+    let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))?;
+    let has_meta: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+        [],
+        |row| row.get(0),
+    )?;
+    let recorded: Option<String> = if has_meta == 0 {
+        None
+    } else {
+        conn.query_row(
             "SELECT value FROM meta WHERE key = 'schema_version'",
             [],
             |row| row.get(0),
         )
-        .optional()
-        .ok()
-        .flatten();
-    version.as_deref() == Some(SCHEMA_VERSION)
+        .optional()?
+    };
+    Ok(migrate::classify(
+        tables == 0,
+        has_meta != 0,
+        recorded.as_deref(),
+    ))
+}
+
+/// The layout of the index file at `path`, read without changing it.
+fn file_layout(path: &Path) -> Result<Layout> {
+    let conn = Connection::open(path)?;
+    read_layout(&conn)
+}
+
+/// Brings an index opened on `conn` to the current layout. A newer layout is refused; an
+/// older one is upgraded, and an upgrade that fails is reported as such.
+fn bring_up_to_date(conn: &mut Connection, path: &Path) -> Result<()> {
+    match read_layout(conn)? {
+        Layout::Current => Ok(()),
+        Layout::Newer(_) => Err(Error::NewerIndex {
+            path: path.to_path_buf(),
+        }),
+        Layout::Older(from) => {
+            upgrade(conn, from.unwrap_or(0)).map_err(|_| Error::Db(NOT_UPGRADED.to_owned()))
+        }
+    }
+}
+
+/// Upgrades an index from layout `from` to the current one, one step at a time. Each step
+/// and the version change it makes are one transaction, so an interrupted upgrade keeps the
+/// layout it had. Fails when a step does not exist.
+fn upgrade(conn: &mut Connection, from: u32) -> Result<()> {
+    let mut version = from;
+    while version < SCHEMA_VERSION {
+        let sql = migrate::step_sql(version)
+            .ok_or_else(|| Error::Db(format!("there is no upgrade from format {version}")))?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            params![(version + 1).to_string()],
+        )?;
+        tx.commit()?;
+        version += 1;
+    }
+    Ok(())
 }
 
 fn store_vector(tx: &Transaction<'_>, hash: &str, model: &str, bytes: &[u8]) -> Result<()> {

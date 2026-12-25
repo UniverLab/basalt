@@ -25,6 +25,7 @@ pub mod index;
 pub mod init;
 pub mod lock;
 pub mod mcp;
+pub mod migrate;
 pub mod multi;
 pub mod pdf;
 pub mod plan;

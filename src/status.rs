@@ -14,6 +14,8 @@ use crate::embed::MODEL_ID;
 use crate::error::Result;
 use crate::freshness::count_pending;
 use crate::index::{index_path, Index};
+use crate::migrate::Layout;
+
 use crate::scan;
 
 /// Version of the `--json` document.
@@ -24,6 +26,7 @@ const SYNC: &str = "basalt-rag sync";
 
 /// The command that replaces a damaged index with a new one.
 const REBUILD: &str = "rm .basalt/index.db && basalt-rag sync";
+const UPDATE: &str = "update basalt-rag";
 
 /// How a collection stands. The worst problem decides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -275,13 +278,24 @@ fn check_index(root: &Path, config: &Config, report: &mut Report) {
 /// Checks what the index holds against the folder and `basalt.toml`. The layout comes first,
 /// because an older layout may not have the tables the other checks read.
 fn check_contents(root: &Path, config: &Config, index: &Index, report: &mut Report) -> Result<()> {
-    if !index.layout_is_current() {
-        report.problems.push(problem(
-            Verdict::OutOfDate,
-            "the index was made by an older version of basalt-rag",
-            SYNC,
-        ));
-        return Ok(());
+    match index.layout()? {
+        Layout::Current => {}
+        Layout::Older(_) => {
+            report.problems.push(problem(
+                Verdict::OutOfDate,
+                "the index was made by an older version of basalt-rag",
+                SYNC,
+            ));
+            return Ok(());
+        }
+        Layout::Newer(_) => {
+            report.problems.push(problem(
+                Verdict::Broken,
+                "the index was made by a newer version of basalt-rag",
+                UPDATE,
+            ));
+            return Ok(());
+        }
     }
     check_index_model(config, index, report)?;
     check_chunking(config, index, report)?;
