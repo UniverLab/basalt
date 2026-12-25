@@ -20,6 +20,12 @@ pub fn sync_summary(report: &SyncReport) -> String {
             plural(report.files_read, "file")
         )
     };
+    if report.damaged > 0 {
+        line.push_str(&format!(
+            " {} found damaged in the cache and computed again.",
+            plural(report.damaged, "entry")
+        ));
+    }
     if !report.skipped.is_empty() {
         let list = report
             .skipped
@@ -60,6 +66,7 @@ mod tests {
                 ("empty.txt".to_owned(), "empty".to_owned()),
             ],
             rebuilt: false,
+            damaged: 0,
         };
         let line = sync_summary(&report);
         assert_eq!(line.lines().count(), 1, "summary: {line}");

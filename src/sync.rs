@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::cache::{self, Cache, Lookup, PARSE, VECTOR};
 use crate::config;
 use crate::contract::{
     Chunker, Commit, Content, Entry, FileRecord, Item, Parser, Source, Store, CHUNKING_KEY,
@@ -22,6 +23,7 @@ use crate::init::state_dir;
 use crate::lock::SyncLock;
 use crate::pipeline::{self, PdfRunner};
 use crate::plan::Limits;
+use crate::vectors;
 use crate::Progress;
 
 /// How long a sync waits for another sync of the same collection to finish.
@@ -48,6 +50,8 @@ pub struct SyncReport {
     /// Whether the index was built again from the folder, because an older index could not
     /// be upgraded.
     pub rebuilt: bool,
+    /// Cache entries whose checksum did not match; each was computed again.
+    pub damaged: usize,
 }
 
 /// The stages a sync runs, each behind its contract.
@@ -157,7 +161,16 @@ fn sync_locked_with(
         parser: parser.as_ref(),
         chunker: chunker.as_ref(),
     };
-    let mut report = sync_stages(&stages, store.as_mut(), embedder, &config.chunk, progress)?;
+    let mut cache = Cache::open(root)?;
+    let mut report = sync_stages(
+        &stages,
+        store.as_mut(),
+        embedder,
+        &mut cache,
+        &config.chunk,
+        &config.embed.provider,
+        progress,
+    )?;
     report.rebuilt = rebuilt;
     Ok(report)
 }
@@ -167,7 +180,9 @@ pub fn sync_stages(
     stages: &Stages,
     store: &mut dyn Store,
     embedder: &mut dyn Embedder,
+    cache: &mut Cache,
     chunk: &config::Chunk,
+    provider: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
     let listing = stages.source.list()?;
@@ -183,37 +198,54 @@ pub fn sync_stages(
         .into_iter()
         .map(|record| (record.path.clone(), record))
         .collect();
-    let plan = decide(stages, &listing.items, &stored, rebuild, &mut skipped);
+    let plan = decide(
+        stages,
+        &listing.items,
+        &stored,
+        rebuild,
+        cache,
+        &mut skipped,
+    )?;
+    cache.put_all(PARSE, &plan.parse_puts)?;
     let limits = Limits {
         max_chars: chunk.max_passage_chars,
         overlap_chars: chunk.overlap_chars,
     };
     let passages = chunk_changed(&plan.changed, stages.chunker, &limits)?;
-    let embedded = embed_missing(store, embedder, &passages, &model, progress)?;
+    let vectors = embed_missing(
+        store, embedder, cache, provider, &passages, &model, progress,
+    )?;
     store.apply(&plan.commit(passages, &model, &chunking))?;
     Ok(SyncReport {
         files_read: plan.indexed,
         passages: store.counts()?.passages,
-        embedded,
+        embedded: vectors.embedded,
         changed: plan.changed.len(),
         removed: plan.removed.len(),
         skipped,
         rebuilt: false,
+        damaged: plan.damaged + vectors.damaged,
     })
 }
 
 /// What a sync found, file by file, before anything is written.
 #[derive(Debug, Default)]
-struct Plan {
+pub(crate) struct Plan {
     /// Files to re-chunk: new, edited, or the whole folder after a model change. The content
     /// is `None` when the file was read and skipped (empty, not UTF-8, scanned, encrypted).
-    changed: Vec<(FileRecord, Option<Content>)>,
+    pub(crate) changed: Vec<(FileRecord, Option<Content>)>,
     /// Files with the same content whose size or time changed: only the record is written.
-    refreshed: Vec<FileRecord>,
+    pub(crate) refreshed: Vec<FileRecord>,
     /// Files that were indexed and are gone or no longer part of the collection.
-    removed: Vec<String>,
+    pub(crate) removed: Vec<String>,
     /// Files that are indexed after this sync.
-    indexed: usize,
+    pub(crate) indexed: usize,
+    /// Parsed text to write to the cache: the key and the encoded content of each parsed file.
+    pub(crate) parse_puts: Vec<(String, Vec<u8>)>,
+    /// Files whose parsed text was found in the cache.
+    pub(crate) parse_hits: usize,
+    /// Cache entries found damaged while planning.
+    pub(crate) damaged: usize,
 }
 
 impl Plan {
@@ -242,13 +274,14 @@ impl Plan {
 
 /// Compares the folder with the index. Only files whose size or time differ from the
 /// record are read; of those, a file whose content hash is unchanged is only refreshed.
-fn decide(
+pub(crate) fn decide(
     stages: &Stages,
     items: &[Item],
     stored: &HashMap<String, FileRecord>,
     rebuild: bool,
+    cache: &Cache,
     skipped: &mut Vec<(String, String)>,
-) -> Plan {
+) -> Result<Plan> {
     let present: HashSet<&str> = items.iter().map(|item| item.rel.as_str()).collect();
     let mut plan = Plan {
         removed: stored
@@ -269,10 +302,10 @@ fn decide(
                     plan.indexed += 1;
                 }
             }
-            _ => read_item(stages, item, row, rebuild, &mut plan, skipped),
+            _ => read_item(stages, item, row, rebuild, cache, &mut plan, skipped)?,
         }
     }
-    plan
+    Ok(plan)
 }
 
 /// Whether the record was made from an item with this size and change mark.
@@ -287,9 +320,10 @@ fn read_item(
     item: &Item,
     row: Option<&FileRecord>,
     rebuild: bool,
+    cache: &Cache,
     plan: &mut Plan,
     skipped: &mut Vec<(String, String)>,
-) {
+) -> Result<()> {
     let bytes = match stages.source.read(&item.rel) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -297,7 +331,7 @@ fn read_item(
             skipped.push((item.rel.clone(), reason.clone()));
             plan.changed
                 .push((record_for(item, String::new(), Some(reason)), None));
-            return;
+            return Ok(());
         }
     };
     let hash = index::sha256_hex(&bytes);
@@ -305,7 +339,15 @@ fn read_item(
     if same_content && !rebuild {
         plan.refreshed.push(record_for(item, hash, None));
         plan.indexed += 1;
-        return;
+        return Ok(());
+    }
+    let key = cache::parse_key(&hash, "", stages.parser.version(&item.rel));
+    if let Some(content) = cached_content(cache, &key, plan)? {
+        plan.changed
+            .push((record_for(item, hash, None), Some(content)));
+        plan.parse_hits += 1;
+        plan.indexed += 1;
+        return Ok(());
     }
     match stages.parser.parse(&item.rel, &bytes) {
         Err(reason) => {
@@ -314,10 +356,33 @@ fn read_item(
                 .push((record_for(item, hash, Some(reason)), None));
         }
         Ok(content) => {
+            if let Ok(value) = serde_json::to_vec(&content) {
+                plan.parse_puts.push((key, value));
+            }
             plan.changed
                 .push((record_for(item, hash, None), Some(content)));
             plan.indexed += 1;
         }
+    }
+    Ok(())
+}
+
+/// The parsed text stored under `key`. A damaged entry, or one that no longer decodes, is
+/// counted in the plan and gives `None`, so the file is parsed again.
+fn cached_content(cache: &Cache, key: &str, plan: &mut Plan) -> Result<Option<Content>> {
+    match cache.get(PARSE, key)? {
+        Lookup::Hit(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(content) => Ok(Some(content)),
+            Err(_) => {
+                plan.damaged += 1;
+                Ok(None)
+            }
+        },
+        Lookup::Damaged => {
+            plan.damaged += 1;
+            Ok(None)
+        }
+        Lookup::Miss => Ok(None),
     }
 }
 
@@ -342,7 +407,7 @@ fn record_for(item: &Item, sha256: String, skipped: Option<String>) -> FileRecor
 }
 
 /// Splits every changed file into passages, each with the hash of its text.
-fn chunk_changed(
+pub(crate) fn chunk_changed(
     changed: &[(FileRecord, Option<Content>)],
     chunker: &dyn Chunker,
     limits: &Limits,
@@ -362,35 +427,98 @@ fn chunk_changed(
     Ok(passages)
 }
 
-/// Embeds the texts that have no vector for `model` yet, storing each batch as it is done.
-/// Returns how many were embedded.
+/// What embedding a sync's passages took: vectors computed, and cache entries found damaged.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Embeds {
+    pub(crate) embedded: usize,
+    pub(crate) damaged: usize,
+}
+
+/// Gives every passage text a vector for `model`. A vector already in the index is kept; one in
+/// the cache is copied in without the model; the rest are embedded, a batch at a time, and each
+/// batch is stored in the index and the cache before the next one starts.
 fn embed_missing(
     store: &mut dyn Store,
     embedder: &mut dyn Embedder,
+    cache: &mut Cache,
+    provider: &str,
     passages: &[(Entry, String)],
     model: &str,
     progress: &mut dyn FnMut(Progress),
-) -> Result<usize> {
-    let cached = store.cached_hashes(model)?;
+) -> Result<Embeds> {
+    let wanted = unique_texts(passages, &store.cached_hashes(model)?);
+    let dimensions = embedder.dimensions();
+    let (found, missing, damaged) = split_cached(cache, &wanted, provider, model, dimensions)?;
+    let items: Vec<(&str, &[f32])> = found
+        .iter()
+        .map(|(hash, vector)| (hash.as_str(), vector.as_slice()))
+        .collect();
+    store.store_vectors(model, &items)?;
+    embed_batches(store, embedder, cache, provider, &missing, model, progress)?;
+    Ok(Embeds {
+        embedded: missing.len(),
+        damaged,
+    })
+}
+
+/// The distinct passage texts not yet in the index for `model`, as (hash, text).
+fn unique_texts<'a>(
+    passages: &'a [(Entry, String)],
+    cached: &HashSet<String>,
+) -> Vec<(&'a str, &'a str)> {
     let mut queued = HashSet::new();
-    let missing: Vec<(&str, &str)> = passages
+    passages
         .iter()
         .filter(|(_, hash)| !cached.contains(hash) && queued.insert(hash.as_str()))
         .map(|(entry, hash)| (hash.as_str(), entry.passage.text.as_str()))
-        .collect();
-    embed_batches(store, embedder, &missing, model, progress)?;
-    Ok(missing.len())
+        .collect()
+}
+
+/// The result of [`split_cached`]: the vectors found, the texts still to embed, and the damaged count.
+type Split<'a> = (Vec<(String, Vec<f32>)>, Vec<(&'a str, &'a str)>, usize);
+
+/// Splits the texts into the vectors the cache holds (with their hashes) and the texts that
+/// must be embedded, and counts the damaged entries found on the way.
+fn split_cached<'a>(
+    cache: &Cache,
+    wanted: &[(&'a str, &'a str)],
+    provider: &str,
+    model: &str,
+    dimensions: usize,
+) -> Result<Split<'a>> {
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    let mut damaged = 0;
+    for &(hash, text) in wanted {
+        let key = cache::vector_key(hash, provider, model, dimensions);
+        let vector = match cache.get(VECTOR, &key)? {
+            Lookup::Hit(bytes) => vectors::decode(&bytes, dimensions),
+            Lookup::Damaged => {
+                damaged += 1;
+                None
+            }
+            Lookup::Miss => None,
+        };
+        match vector {
+            Some(vector) => found.push((hash.to_owned(), vector)),
+            None => missing.push((hash, text)),
+        }
+    }
+    Ok((found, missing, damaged))
 }
 
 fn embed_batches(
     store: &mut dyn Store,
     embedder: &mut dyn Embedder,
+    cache: &mut Cache,
+    provider: &str,
     missing: &[(&str, &str)],
     model: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
     let total = missing.len();
     let started = Instant::now();
+    let dimensions = embedder.dimensions();
     let mut done = 0;
     for batch in missing.chunks(EMBED_BATCH) {
         let texts: Vec<&str> = batch.iter().map(|(_, text)| *text).collect();
@@ -408,6 +536,16 @@ fn embed_batches(
             .map(|((hash, _), vector)| (*hash, vector.as_slice()))
             .collect();
         store.store_vectors(model, &items)?;
+        let entries: Vec<(String, Vec<u8>)> = items
+            .iter()
+            .map(|(hash, vector)| {
+                (
+                    cache::vector_key(hash, provider, model, dimensions),
+                    vectors::encode(vector),
+                )
+            })
+            .collect();
+        cache.put_all(VECTOR, &entries)?;
         done += batch.len();
         progress(Progress::Embed {
             done,

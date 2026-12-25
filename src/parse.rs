@@ -9,6 +9,13 @@ use crate::pdf::clean::clean;
 use crate::pdf::PdfText;
 use crate::scan::{self, Kind};
 
+/// Version of the Markdown and text output. Raise it whenever what [`Documents`] returns for
+/// such a file changes, so the parsed text cached under the old version is not used.
+pub const PARSE_VERSION_TEXT: u32 = 1;
+
+/// Version of the PDF output; raised the same way as [`PARSE_VERSION_TEXT`].
+pub const PARSE_VERSION_PDF: u32 = 1;
+
 /// Why a PDF with no text layer is not indexed.
 const SCANNED: &str = "scanned: no text layer";
 
@@ -28,6 +35,13 @@ impl<'a> Documents<'a> {
 }
 
 impl Parser for Documents<'_> {
+    fn version(&self, rel: &str) -> u32 {
+        match scan::kind_of(Path::new(rel)) {
+            Some(Kind::Pdf) => PARSE_VERSION_PDF,
+            _ => PARSE_VERSION_TEXT,
+        }
+    }
+
     fn parse(&self, rel: &str, bytes: &[u8]) -> Result<Content, String> {
         match scan::kind_of(Path::new(rel)) {
             Some(Kind::Pdf) => pdf_content(&self.root.join(rel), self.runner),

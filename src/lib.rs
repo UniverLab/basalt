@@ -13,6 +13,8 @@
     )
 )]
 
+pub mod cache;
+pub mod cache_report;
 pub mod canopy;
 pub mod chunk;
 pub mod collections;
@@ -34,6 +36,7 @@ pub mod parse;
 pub mod pdf;
 pub mod pipeline;
 pub mod plan;
+pub mod preview;
 pub mod progress;
 pub mod query;
 pub mod registry;

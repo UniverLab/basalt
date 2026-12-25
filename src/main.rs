@@ -47,6 +47,12 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum CacheAction {
+    /// Remove the cache entries that no index of the collection uses, and say how much it freed
+    Prune,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Start a collection in a folder: writes basalt.toml and .basalt/, and registers it
     Init {
@@ -61,6 +67,18 @@ enum Command {
         /// Environment whose [env.NAME] source and store replace the base ones
         #[arg(long, value_name = "NAME")]
         env: Option<String>,
+        /// Say what a sync would reuse and compute, and the tokens it would embed; write
+        /// nothing and call no model
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the dry run as one JSON document (with --dry-run)
+        #[arg(long, requires = "dry_run")]
+        json: bool,
+    },
+    /// Show what the cache holds per stage; `cache prune` removes the entries no index uses
+    Cache {
+        #[command(subcommand)]
+        action: Option<CacheAction>,
     },
     /// Start a collection in each folder Canopy indexes, carry its exclusions over and sync
     /// them. Reads Canopy's folder only and asks before doing anything. Safe to run again.
@@ -231,7 +249,10 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init { path, name } => cmd_init(path, name.as_deref()).map(|()| ExitCode::SUCCESS),
-        Command::Sync { env } => cmd_sync(env.as_deref()).map(|()| ExitCode::SUCCESS),
+        Command::Sync { env, dry_run, json } => {
+            cmd_sync(env.as_deref(), dry_run, json).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Cache { action } => cmd_cache(action).map(|()| ExitCode::SUCCESS),
         Command::Import {
             source: Source::Canopy,
             yes,
@@ -324,9 +345,18 @@ fn cmd_init(path: Option<PathBuf>, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_sync(env: Option<&str>) -> Result<()> {
+fn cmd_sync(env: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
     let root = collection_root(&cwd()?)?;
     check_env([root.as_path()], env)?;
+    if dry_run {
+        let preview = basalt_rag::preview::preview(&root, env)?;
+        if json {
+            println!("{}", basalt_rag::preview::to_json(&preview));
+        } else {
+            print!("{}", basalt_rag::preview::describe(&preview));
+        }
+        return Ok(());
+    }
     let mut registry = load_registry()?;
     if let Some(name) = collections::ensure_registered(&root, &mut registry)? {
         eprintln!("Registered {} as {name}.", root.display());
@@ -337,6 +367,18 @@ fn cmd_sync(env: Option<&str>) -> Result<()> {
         println!("The index was made by an older version and could not be upgraded, so it was rebuilt from the folder.");
     }
     println!("{}", sync_summary(&report));
+    Ok(())
+}
+
+fn cmd_cache(action: Option<CacheAction>) -> Result<()> {
+    let root = collection_root(&cwd()?)?;
+    match action {
+        None => print!("{}", basalt_rag::cache_report::describe_sizes(&root)?),
+        Some(CacheAction::Prune) => {
+            let freed = basalt_rag::cache_report::prune(&root)?;
+            println!("{}", basalt_rag::cache_report::describe_prune(freed));
+        }
+    }
     Ok(())
 }
 
@@ -641,6 +683,7 @@ mod tests {
                 ("empty.txt".to_owned(), "empty".to_owned()),
             ],
             rebuilt: false,
+            damaged: 0,
         };
         let line = sync_summary(&report);
         assert_eq!(line.lines().count(), 1, "summary: {line}");

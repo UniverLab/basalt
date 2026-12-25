@@ -4,11 +4,14 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::cache::{self, Cache, Lookup, QUERY};
 use crate::config;
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
+use crate::index::sha256_hex;
 use crate::init::state_dir;
 use crate::pipeline;
+use crate::vectors;
 
 pub use crate::contract::{Hit, Mode, Ranks};
 pub use crate::index::match_expression;
@@ -52,7 +55,7 @@ pub fn query_in(
         let embedder = embedder.ok_or_else(|| {
             Error::Model("this search needs the embedding model, which was not loaded".to_owned())
         })?;
-        Some(embedder.embed_query(text)?)
+        Some(embed_query_cached(root, &config.embed, text, embedder)?)
     };
     pipeline::retriever_with_alpha(config.retrieve.alpha).retrieve(
         store.as_ref(),
@@ -61,6 +64,44 @@ pub fn query_in(
         mode,
         limit,
     )
+}
+
+/// The vector of a question: the cached one when this question was asked before with the same
+/// provider, model and size; otherwise the model embeds it and the vector is cached. The cache
+/// is an optimisation only: a search on a folder that cannot be written still answers, so a
+/// cache that cannot be read or written is skipped.
+fn embed_query_cached(
+    root: &Path,
+    embed: &config::Embed,
+    text: &str,
+    embedder: &mut dyn Embedder,
+) -> Result<Vec<f32>> {
+    let dimensions = embedder.dimensions();
+    let key = cache::query_key(
+        &sha256_hex(text.as_bytes()),
+        &embed.provider,
+        &embed.model,
+        dimensions,
+    );
+    if let Some(vector) = cached_question(root, &key, dimensions) {
+        return Ok(vector);
+    }
+    let vector = embedder.embed_query(text)?;
+    if let Ok(mut cache) = Cache::open(root) {
+        cache
+            .put_all(QUERY, &[(key, vectors::encode(&vector))])
+            .ok();
+    }
+    Ok(vector)
+}
+
+/// The cached vector under `key`, when the cache can be read and holds an intact one.
+fn cached_question(root: &Path, key: &str, dimensions: usize) -> Option<Vec<f32>> {
+    let cache = Cache::open_read_only(root).ok()?;
+    match cache.get(QUERY, key).ok()? {
+        Lookup::Hit(bytes) => vectors::decode(&bytes, dimensions),
+        Lookup::Damaged | Lookup::Miss => None,
+    }
 }
 
 /// Fails with `ModelMismatch` when the index was not built with the model `basalt.toml` names.

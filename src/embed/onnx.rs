@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 const BATCH: usize = 16;
 
 /// Longest input the e5 model accepts, in tokens.
-const MAX_TOKENS: usize = 512;
+pub(crate) const MAX_TOKENS: usize = 512;
 
 /// The e5 model with its tokenizer.
 pub struct OnnxEmbedder {

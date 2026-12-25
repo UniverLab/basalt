@@ -9,6 +9,8 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
 use crate::chunk::Passage;
 use crate::error::Result;
 use crate::migrate::Layout;
@@ -43,7 +45,7 @@ pub trait Source {
 }
 
 /// The text of one file, as a [`Parser`] gives it to a [`Chunker`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Content {
     /// Markdown or plain text. `markdown` says which splitting rules apply.
     Text { markdown: bool, text: String },
@@ -54,6 +56,9 @@ pub enum Content {
 /// Turns the bytes of one item into [`Content`]. The error is the reason the item is skipped.
 pub trait Parser {
     fn parse(&self, rel: &str, bytes: &[u8]) -> std::result::Result<Content, String>;
+    /// Version of the output for `rel`. Whoever changes what `parse` returns raises it, so the
+    /// parsed text cached under the old version is not used.
+    fn version(&self, rel: &str) -> u32;
 }
 
 /// Cuts parsed content into passages.

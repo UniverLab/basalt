@@ -26,6 +26,18 @@ pub fn encode(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// The vector that [`encode`] wrote, or `None` when the bytes are not `dimensions` values.
+#[must_use]
+pub fn decode(bytes: &[u8], dimensions: usize) -> Option<Vec<f32>> {
+    if bytes.len() != dimensions.checked_mul(4)? {
+        return None;
+    }
+    bytes
+        .chunks(4)
+        .map(|four| <[u8; 4]>::try_from(four).ok().map(f32::from_le_bytes))
+        .collect()
+}
+
 /// Writes the model name, replacing any earlier one.
 pub fn set_model(conn: &Connection, model: &str) -> Result<()> {
     set_meta(conn, MODEL_KEY, model)
@@ -66,6 +78,14 @@ mod tests {
     fn encoding_writes_four_bytes_per_value() {
         let bytes = encode(&[1.0, -2.5]);
         assert_eq!(bytes.len(), 8);
-        assert_eq!(&bytes[..4], &1.0_f32.to_le_bytes());
+        assert_eq!(bytes.get(..4), Some(&1.0_f32.to_le_bytes()[..]));
+    }
+
+    #[test]
+    fn decoding_gives_back_the_vector_or_nothing() {
+        let bytes = encode(&[1.0, -2.5]);
+        assert_eq!(decode(&bytes, 2), Some(vec![1.0, -2.5]));
+        assert_eq!(decode(&bytes, 3), None, "wrong size");
+        assert_eq!(decode(&bytes[..7], 2), None, "truncated");
     }
 }
