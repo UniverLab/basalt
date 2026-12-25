@@ -10,6 +10,8 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
 use crate::chunk::Passage;
+pub use crate::contract::{Commit, Entry, FileRecord, Found};
+use crate::contract::{Counts, Store};
 use crate::error::{Error, Result};
 use crate::init::INDEX_DIR;
 use crate::migrate::{self, Layout};
@@ -53,48 +55,6 @@ CREATE TABLE IF NOT EXISTS embeddings (
     vector BLOB NOT NULL,
     PRIMARY KEY (text_hash, model)
 );";
-
-/// One stored passage, with the file it came from (relative to the collection root).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub file: String,
-    pub passage: Passage,
-}
-
-/// A passage found by a search, with its rowid, which links it to its vector.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Found {
-    pub id: i64,
-    pub entry: Entry,
-}
-
-/// What the index knows about one file: the metadata it had when it was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileRecord {
-    /// Path relative to the collection root.
-    pub path: String,
-    pub size: i64,
-    pub mtime_ns: i64,
-    /// SHA-256 of the content, in hex; empty when the file could not be read.
-    pub sha256: String,
-    /// Why the file has no passages, when it was read and skipped.
-    pub skipped: Option<String>,
-}
-
-/// One sync's writes, applied in a single transaction by [`Index::commit`].
-#[derive(Debug, Default)]
-pub struct Commit {
-    /// Files whose passages, vectors and record are removed first.
-    pub drop_files: Vec<String>,
-    /// New passages, each with the hash of its text. Vectors come from the cache.
-    pub passages: Vec<(Entry, String)>,
-    /// Records written after the passages.
-    pub files: Vec<FileRecord>,
-    /// Model that made the vectors; recorded in the index.
-    pub model: String,
-    /// Passage settings the passages were split with; recorded in the index.
-    pub chunking: String,
-}
 
 /// An open index connection.
 pub struct Index {
@@ -364,6 +324,81 @@ impl Index {
     }
 }
 
+/// Turns free text into an FTS5 expression: each word is a quoted term, all must match.
+/// The tokenizer folds case and accents, so `calibracion` also matches `calibración`.
+#[must_use]
+pub fn match_expression(text: &str) -> Option<String> {
+    let terms: Vec<String> = text
+        .split_whitespace()
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+impl Store for Index {
+    fn apply(&mut self, commit: &Commit) -> Result<()> {
+        self.commit(commit)
+    }
+
+    fn files(&self) -> Result<Vec<FileRecord>> {
+        self.file_rows()
+    }
+
+    fn search_words(&self, text: &str, limit: usize) -> Result<Vec<i64>> {
+        let Some(expression) = match_expression(text) else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .search(&expression, limit)?
+            .iter()
+            .map(|found| found.id)
+            .collect())
+    }
+
+    fn search_vector(&self, vector: &[f32], limit: usize) -> Result<Vec<i64>> {
+        self.nearest(vector, limit)
+    }
+
+    fn passages(&self, ids: &[i64]) -> Result<Vec<Found>> {
+        Index::passages(self, ids)
+    }
+
+    fn cached_hashes(&self, model: &str) -> Result<HashSet<String>> {
+        Index::cached_hashes(self, model)
+    }
+
+    fn store_vectors(&mut self, model: &str, items: &[(&str, &[f32])]) -> Result<()> {
+        Index::store_vectors(self, model, items)
+    }
+
+    fn meta_get(&self, key: &str) -> Result<Option<String>> {
+        vectors::stored_meta(&self.conn, key)
+    }
+
+    fn meta_set(&mut self, key: &str, value: &str) -> Result<()> {
+        vectors::set_meta(&self.conn, key, value)
+    }
+
+    fn counts(&self) -> Result<Counts> {
+        let files: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM files", [], |row| row.get(0))?;
+        Ok(Counts {
+            files: usize::try_from(files)
+                .map_err(|_| Error::Db("a negative file count".to_owned()))?,
+            passages: self.passage_count()?,
+        })
+    }
+
+    fn layout(&self) -> Result<Layout> {
+        Index::layout(self)
+    }
+
+    fn empty_files(&self) -> Result<Vec<String>> {
+        Index::empty_files(self)
+    }
+}
+
 /// Reads the layout of the index behind `conn`. Reads only; nothing is written.
 fn read_layout(conn: &Connection) -> Result<Layout> {
     let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))?;
@@ -550,4 +585,10 @@ fn row_opt_usize(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Opt
                 .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
         })
         .transpose()
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Db(err.to_string())
+    }
 }

@@ -1,0 +1,81 @@
+//! `parse`: the first [`Parser`]. Markdown and plain text are read as UTF-8; PDFs are read
+//! page by page in a child process. A file that cannot be read gives the reason it is skipped.
+
+use std::path::Path;
+
+use crate::contract::{Content, Parser};
+use crate::pdf::child::PdfRunner;
+use crate::pdf::clean::clean;
+use crate::pdf::PdfText;
+use crate::scan::{self, Kind};
+
+/// Why a PDF with no text layer is not indexed.
+const SCANNED: &str = "scanned: no text layer";
+
+/// Parses the files of a folder. A PDF is read from disk through `runner`, under `root`,
+/// because the child process reads the file by its path.
+#[derive(Debug, Clone, Copy)]
+pub struct Documents<'a> {
+    root: &'a Path,
+    runner: &'a PdfRunner,
+}
+
+impl<'a> Documents<'a> {
+    #[must_use]
+    pub fn new(root: &'a Path, runner: &'a PdfRunner) -> Self {
+        Self { root, runner }
+    }
+}
+
+impl Parser for Documents<'_> {
+    fn parse(&self, rel: &str, bytes: &[u8]) -> Result<Content, String> {
+        match scan::kind_of(Path::new(rel)) {
+            Some(Kind::Pdf) => pdf_content(&self.root.join(rel), self.runner),
+            Some(Kind::Markdown) => text_of(bytes).map(|text| Content::Text {
+                markdown: true,
+                text,
+            }),
+            _ => text_of(bytes).map(|text| Content::Text {
+                markdown: false,
+                text,
+            }),
+        }
+    }
+}
+
+/// The paragraphs of a PDF, read in a child process; or the reason it is skipped.
+fn pdf_content(path: &Path, runner: &PdfRunner) -> Result<Content, String> {
+    match runner.extract(path)? {
+        PdfText::Pages(pages) => {
+            let paragraphs = clean(&pages);
+            if paragraphs.is_empty() {
+                Err(SCANNED.to_owned())
+            } else {
+                Ok(Content::Pages(paragraphs))
+            }
+        }
+        PdfText::Scanned => Err(SCANNED.to_owned()),
+        PdfText::Encrypted => Err("encrypted".to_owned()),
+    }
+}
+
+/// The text of a file, or the reason it cannot be indexed.
+fn text_of(bytes: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| "not UTF-8".to_owned())?;
+    if text.trim().is_empty() {
+        return Err("empty".to_owned());
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_non_utf8_files_are_skipped_with_a_reason() {
+        assert_eq!(text_of(b"  \n"), Err("empty".to_owned()));
+        assert_eq!(text_of(&[0xff, 0xfe]), Err("not UTF-8".to_owned()));
+        assert_eq!(text_of(b"hello"), Ok("hello".to_owned()));
+    }
+}

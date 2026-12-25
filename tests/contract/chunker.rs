@@ -1,0 +1,54 @@
+//! The `Chunker` contract suite.
+
+use basalt_rag::chunk::Splitter;
+use basalt_rag::contract::{Chunker, Content};
+use basalt_rag::plan::Limits;
+
+fn roomy() -> Limits {
+    Limits {
+        max_chars: 10_000,
+        overlap_chars: 0,
+    }
+}
+
+/// Runs the `Chunker` contract against `chunker`: every kind of content gives passages that
+/// carry its text, and a small limit gives more than one passage.
+pub fn check_chunker(chunker: &dyn Chunker) {
+    let markdown = Content::Text {
+        markdown: true,
+        text: "# Intro\n\nalpha\n\n## Part\n\nbeta\n".to_owned(),
+    };
+    let passages = chunker.chunk(&markdown, &roomy()).unwrap();
+    assert!(!passages.is_empty());
+    assert!(passages.iter().any(|p| p.text.contains("alpha")));
+    assert!(passages.iter().any(|p| p.text.contains("beta")));
+    assert!(passages.iter().any(|p| p.heading_path == "Intro > Part"));
+
+    let plain = Content::Text {
+        markdown: false,
+        text: "gamma\n\ndelta\n".to_owned(),
+    };
+    let passages = chunker.chunk(&plain, &roomy()).unwrap();
+    assert!(passages.iter().any(|p| p.text.contains("gamma")));
+    assert!(passages.iter().all(|p| p.page_start.is_none()));
+
+    let pages = Content::Pages(vec![(1, "epsilon".to_owned()), (2, "zeta".to_owned())]);
+    let passages = chunker.chunk(&pages, &roomy()).unwrap();
+    assert_eq!(passages.first().and_then(|p| p.page_start), Some(1));
+    assert_eq!(passages.last().and_then(|p| p.page_end), Some(2));
+
+    let small = Limits {
+        max_chars: 20,
+        overlap_chars: 0,
+    };
+    let long = Content::Text {
+        markdown: false,
+        text: "one one one\n\ntwo two two\n\nthree three three\n".to_owned(),
+    };
+    assert!(chunker.chunk(&long, &small).unwrap().len() > 1);
+}
+
+#[test]
+fn the_splitter_meets_the_chunker_contract() {
+    check_chunker(&Splitter);
+}

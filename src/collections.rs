@@ -7,8 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::config::find_root;
 use crate::error::{Error, Result};
-use crate::index::{index_path, Index};
+use crate::index::index_path;
 use crate::init::{init, InitOutcome};
+use crate::pipeline;
 use crate::registry::{default_name, Registry};
 
 /// One line of `collections`: what the registry holds and what the index says.
@@ -95,14 +96,14 @@ fn row(name: &str, folder: &Path) -> Row {
     if row.missing {
         return row;
     }
-    match Index::open_existing(folder) {
-        Ok(index) => {
-            row.files = index.file_rows().ok().map(|rows| {
+    match pipeline::open_existing(folder) {
+        Ok(store) => {
+            row.files = store.files().ok().map(|rows| {
                 rows.iter()
                     .filter(|record| record.skipped.is_none())
                     .count()
             });
-            row.passages = index.passage_count().ok();
+            row.passages = store.counts().ok().map(|counts| counts.passages);
             row.last_sync = fs::metadata(index_path(folder))
                 .and_then(|meta| meta.modified())
                 .ok();

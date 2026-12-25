@@ -12,10 +12,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::config;
+use crate::contract::{Entry, Store};
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::freshness;
-use crate::index::{Entry, Index};
+use crate::pipeline;
 use crate::query::{query, Hit, Mode};
 use crate::summary::plural;
 
@@ -296,9 +297,9 @@ impl Sums {
 }
 
 /// The paths of the files that the index holds passages for.
-fn indexed_paths(index: &Index) -> Result<HashSet<String>> {
-    Ok(index
-        .file_rows()?
+fn indexed_paths(store: &dyn Store) -> Result<HashSet<String>> {
+    Ok(store
+        .files()?
         .into_iter()
         .filter(|row| row.skipped.is_none())
         .map(|row| row.path)
@@ -309,8 +310,8 @@ fn indexed_paths(index: &Index) -> Result<HashSet<String>> {
 /// the top `k` results of each mode. Changes nothing: it does not sync and does not write.
 pub fn run(root: &Path, qa: &str, k: usize, embedder: &mut dyn Embedder) -> Result<Report> {
     let questions = parse_qa(qa)?;
-    let index = Index::open_existing(root)?;
-    let indexed = indexed_paths(&index)?;
+    let store = pipeline::open_existing(root)?;
+    let indexed = indexed_paths(store.as_ref())?;
     let config = config::load(root)?;
     let mut sums = [Sums::default(); 3];
     let mut failures = Vec::new();
@@ -348,7 +349,7 @@ pub fn run(root: &Path, qa: &str, k: usize, embedder: &mut dyn Embedder) -> Resu
         model: config.model,
         max_passage_chars: config.max_passage_chars,
         overlap_chars: config.overlap_chars,
-        passages: index.passage_count()?,
+        passages: store.counts()?.passages,
         pending: freshness::pending(root)?,
         k,
         questions: questions.len(),

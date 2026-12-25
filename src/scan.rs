@@ -4,6 +4,7 @@
 //! visited. `.ragignore` at the root excludes more, with `.gitignore` syntax. Files that
 //! git ignores are visited unless `basalt.toml` sets `respect_gitignore`.
 
+use std::fs;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -12,6 +13,8 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, WalkBuilder};
 
 use crate::config::Config;
+use crate::contract::{Item, Listing, Source};
+use crate::error::Error;
 
 /// File name, at the collection root, of the exclusion rules.
 pub const IGNORE_FILE: &str = ".ragignore";
@@ -163,6 +166,42 @@ fn mtime_ns(meta: &Metadata) -> i64 {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|since| i64::try_from(since.as_nanos()).ok())
         .unwrap_or(0)
+}
+
+/// The local folder as a [`Source`]: the files found by [`scan`], read from disk.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalFolder<'a> {
+    root: &'a Path,
+    config: &'a Config,
+}
+
+impl<'a> LocalFolder<'a> {
+    #[must_use]
+    pub fn new(root: &'a Path, config: &'a Config) -> Self {
+        Self { root, config }
+    }
+}
+
+impl Source for LocalFolder<'_> {
+    fn list(&self) -> crate::error::Result<Listing> {
+        let (found, skipped) = scan(self.root, self.config);
+        Ok(Listing {
+            items: found
+                .into_iter()
+                .map(|candidate| Item {
+                    rel: candidate.rel,
+                    size: candidate.size,
+                    mark: candidate.mtime_ns.to_string(),
+                })
+                .collect(),
+            skipped,
+        })
+    }
+
+    fn read(&self, rel: &str) -> crate::error::Result<Vec<u8>> {
+        let path = self.root.join(rel);
+        fs::read(&path).map_err(|source| Error::Io { path, source })
+    }
 }
 
 #[cfg(test)]

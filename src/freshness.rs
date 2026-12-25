@@ -6,12 +6,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::config;
+use crate::contract::Item;
 use crate::embed::EmbedderSource;
 use crate::error::Result;
-use crate::index::{index_path, FileRecord, Index};
+use crate::index::{index_path, FileRecord};
 use crate::lock::SyncLock;
-use crate::scan::{self, Candidate};
-use crate::sync::sync_locked;
+use crate::pipeline;
+use crate::sync::{same_stat, sync_locked};
 use crate::Progress;
 
 /// Most changed files a query syncs by itself. More are left for `sync`.
@@ -69,9 +70,9 @@ pub fn refresh(
 /// Only names and metadata are compared, so this reads no file contents.
 pub fn pending(root: &Path) -> Result<usize> {
     let config = config::load(root)?;
-    let (candidates, _) = scan::scan(root, &config);
-    let stored = Index::open_existing(root)?.file_rows()?;
-    Ok(count_pending(&candidates, &stored))
+    let listing = pipeline::listing(root, &config)?;
+    let stored = pipeline::open_existing(root)?.files()?;
+    Ok(count_pending(&listing.items, &stored))
 }
 
 /// A changed `model` makes a sync embed the whole folder again, which is far more than the
@@ -79,19 +80,19 @@ pub fn pending(root: &Path) -> Result<usize> {
 /// has never committed a sync, so every file is pending and the limit already applies.
 fn model_is_current(root: &Path) -> Result<bool> {
     let configured = config::load(root)?.model;
-    let stored = Index::open_existing(root)?.stored_model()?;
+    let stored = pipeline::stored_model(root)?;
     Ok(stored.as_deref().is_none_or(|stored| stored == configured))
 }
 
-pub(crate) fn count_pending(candidates: &[Candidate], stored: &[FileRecord]) -> usize {
+pub(crate) fn count_pending(items: &[Item], stored: &[FileRecord]) -> usize {
     let rows: HashMap<&str, &FileRecord> =
         stored.iter().map(|row| (row.path.as_str(), row)).collect();
-    let present: HashSet<&str> = candidates.iter().map(|c| c.rel.as_str()).collect();
-    let changed = candidates
+    let present: HashSet<&str> = items.iter().map(|item| item.rel.as_str()).collect();
+    let changed = items
         .iter()
-        .filter(|candidate| {
-            rows.get(candidate.rel.as_str())
-                .is_none_or(|row| row.size != candidate.size || row.mtime_ns != candidate.mtime_ns)
+        .filter(|item| {
+            rows.get(item.rel.as_str())
+                .is_none_or(|row| !same_stat(row, item))
         })
         .count();
     let removed = stored
@@ -105,12 +106,11 @@ pub(crate) fn count_pending(candidates: &[Candidate], stored: &[FileRecord]) -> 
 mod tests {
     use super::*;
 
-    fn candidate(rel: &str, size: i64, mtime_ns: i64) -> Candidate {
-        Candidate {
+    fn candidate(rel: &str, size: i64, mtime_ns: i64) -> Item {
+        Item {
             rel: rel.to_owned(),
-            path: rel.into(),
             size,
-            mtime_ns,
+            mark: mtime_ns.to_string(),
         }
     }
 

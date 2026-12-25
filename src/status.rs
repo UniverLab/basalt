@@ -9,14 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::config::{self, Config};
-use crate::embed::fetch::{models_dir, MODEL, TOKENIZER};
-use crate::embed::MODEL_ID;
+use crate::contract::Store;
+use crate::contract::{CHUNKING_KEY, MODEL_KEY};
 use crate::error::Result;
 use crate::freshness::count_pending;
-use crate::index::{index_path, Index};
+use crate::index::index_path;
 use crate::migrate::Layout;
-
-use crate::scan;
+use crate::pipeline::{self, DEFAULT_MODEL};
 
 /// Version of the `--json` document.
 pub const JSON_VERSION: u32 = 1;
@@ -209,9 +208,10 @@ impl Report {
 /// Infallible: a check that cannot run becomes a problem of the report. Reads only.
 #[must_use]
 pub fn status(root: &Path, home: &Path) -> Report {
+    let footprint = pipeline::model_footprint(home);
     let mut report = Report {
-        downloaded: downloaded(home),
-        models_bytes: models_bytes(home),
+        downloaded: footprint.downloaded,
+        models_bytes: footprint.bytes,
         ..Report::default()
     };
     match config::load(root) {
@@ -241,14 +241,14 @@ fn problem(verdict: Verdict, message: impl Into<String>, fix: &str) -> Problem {
 }
 
 fn check_model_supported(config: &Config, report: &mut Report) {
-    if config.model != MODEL_ID {
+    if config.model != DEFAULT_MODEL {
         report.problems.push(problem(
             Verdict::Broken,
             format!(
                 "basalt.toml asks for model {}, which this version of basalt-rag does not support",
                 config.model
             ),
-            &format!("set model = \"{MODEL_ID}\" in basalt.toml, then run basalt-rag sync"),
+            &format!("set model = \"{DEFAULT_MODEL}\" in basalt.toml, then run basalt-rag sync"),
         ));
     }
 }
@@ -264,8 +264,8 @@ fn check_index(root: &Path, config: &Config, report: &mut Report) {
     };
     report.index_bytes = meta.len();
     report.last_sync = meta.modified().ok();
-    let outcome =
-        Index::open_read_only(root).and_then(|index| check_contents(root, config, &index, report));
+    let outcome = pipeline::open_read_only(root)
+        .and_then(|index| check_contents(root, config, index.as_ref(), report));
     if let Err(err) = outcome {
         report.problems.push(problem(
             Verdict::Broken,
@@ -277,7 +277,12 @@ fn check_index(root: &Path, config: &Config, report: &mut Report) {
 
 /// Checks what the index holds against the folder and `basalt.toml`. The layout comes first,
 /// because an older layout may not have the tables the other checks read.
-fn check_contents(root: &Path, config: &Config, index: &Index, report: &mut Report) -> Result<()> {
+fn check_contents(
+    root: &Path,
+    config: &Config,
+    index: &dyn Store,
+    report: &mut Report,
+) -> Result<()> {
     match index.layout()? {
         Layout::Current => {}
         Layout::Older(_) => {
@@ -303,8 +308,8 @@ fn check_contents(root: &Path, config: &Config, index: &Index, report: &mut Repo
     check_files(index, report)
 }
 
-fn check_index_model(config: &Config, index: &Index, report: &mut Report) -> Result<()> {
-    let stored = index.stored_model()?;
+fn check_index_model(config: &Config, index: &dyn Store, report: &mut Report) -> Result<()> {
+    let stored = index.meta_get(MODEL_KEY)?;
     let message = match stored.as_deref() {
         Some(model) if model == config.model => return Ok(()),
         Some(model) => format!(
@@ -319,9 +324,9 @@ fn check_index_model(config: &Config, index: &Index, report: &mut Report) -> Res
     Ok(())
 }
 
-fn check_chunking(config: &Config, index: &Index, report: &mut Report) -> Result<()> {
+fn check_chunking(config: &Config, index: &dyn Store, report: &mut Report) -> Result<()> {
     let wanted = config::chunking_text(config);
-    let stored = index.chunking()?;
+    let stored = index.meta_get(CHUNKING_KEY)?;
     if stored.as_deref() == Some(wanted.as_str()) {
         return Ok(());
     }
@@ -335,9 +340,14 @@ fn check_chunking(config: &Config, index: &Index, report: &mut Report) -> Result
 }
 
 /// Compares names, sizes and times with the folder, as `query` does. No file is read.
-fn check_pending(root: &Path, config: &Config, index: &Index, report: &mut Report) -> Result<()> {
-    let (candidates, _) = scan::scan(root, config);
-    report.pending = count_pending(&candidates, &index.file_rows()?);
+fn check_pending(
+    root: &Path,
+    config: &Config,
+    index: &dyn Store,
+    report: &mut Report,
+) -> Result<()> {
+    let listing = pipeline::listing(root, config)?;
+    report.pending = count_pending(&listing.items, &index.files()?);
     if report.pending > 0 {
         report.problems.push(problem(
             Verdict::OutOfDate,
@@ -353,14 +363,14 @@ fn check_pending(root: &Path, config: &Config, index: &Index, report: &mut Repor
 }
 
 /// Files that were skipped, and files that produced no passages: warnings, not failures.
-fn check_files(index: &Index, report: &mut Report) -> Result<()> {
-    let rows = index.file_rows()?;
+fn check_files(index: &dyn Store, report: &mut Report) -> Result<()> {
+    let rows = index.files()?;
     report.skipped = rows
         .iter()
         .filter_map(|row| row.skipped.clone().map(|reason| (row.path.clone(), reason)))
         .collect();
     report.files = rows.iter().filter(|row| row.skipped.is_none()).count();
-    report.passages = index.passage_count()?;
+    report.passages = index.counts()?.passages;
     report.empty_files = index.empty_files()?;
     if !report.skipped.is_empty() {
         let count = report.skipped.len();
@@ -386,20 +396,6 @@ fn check_files(index: &Index, report: &mut Report) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn downloaded(home: &Path) -> bool {
-    let dir = models_dir(home);
-    dir.join(MODEL.file).is_file() && dir.join(TOKENIZER.file).is_file()
-}
-
-fn models_bytes(home: &Path) -> u64 {
-    let dir = models_dir(home);
-    [MODEL.file, TOKENIZER.file]
-        .iter()
-        .filter_map(|name| fs::metadata(dir.join(name)).ok())
-        .map(|meta| meta.len())
-        .sum()
 }
 
 /// `one` when `count` is 1, otherwise `many`.

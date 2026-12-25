@@ -8,8 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::embed::DIMENSIONS;
 use crate::error::Result;
 
-/// Key in the `meta` table that holds the model which made the vectors.
-pub const MODEL_KEY: &str = "embedding_model";
+/// Metadata keys are part of the contract: the store keeps them, the stages name them.
+pub use crate::contract::{CHUNKING_KEY, MODEL_KEY};
 
 /// Creates the vector table and the metadata table if they are missing.
 pub fn create_tables(conn: &Connection) -> Result<()> {
@@ -25,9 +25,6 @@ pub fn create_tables(conn: &Connection) -> Result<()> {
 pub fn encode(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
-
-/// Key in the `meta` table that holds the passage settings the index was split with.
-pub const CHUNKING_KEY: &str = "chunking";
 
 /// Writes the model name, replacing any earlier one.
 pub fn set_model(conn: &Connection, model: &str) -> Result<()> {

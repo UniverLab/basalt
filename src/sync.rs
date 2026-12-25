@@ -1,33 +1,33 @@
 //! `sync`: bring the index up to date with the folder. Files whose size and time did not
 //! change are not read; a file that was read but has the same content only gets its
 //! record refreshed; passages already embedded for the model are never embedded again.
+//!
+//! The stages meet only through their contracts: a [`Source`] lists and reads the files, a
+//! [`Parser`] gives their text, a [`Chunker`] cuts it, an [`Embedder`] embeds it and a
+//! [`Store`] keeps the result.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::chunk::{chunk_markdown, chunk_pages, chunk_text};
 use crate::config::{self, Config};
-use crate::embed::{self, fetch::HttpFetcher, Embedder};
+use crate::contract::{
+    Chunker, Commit, Content, Entry, FileRecord, Item, Parser, Source, Store, CHUNKING_KEY,
+    MODEL_KEY,
+};
+use crate::embed::Embedder;
 use crate::error::{Error, Result};
-use crate::index::{self, Commit, Entry, FileRecord, Index};
+use crate::index;
 use crate::lock::SyncLock;
-use crate::pdf::child::PdfRunner;
-use crate::pdf::clean::{clean, Paragraph};
-use crate::pdf::PdfText;
+use crate::pipeline::{self, PdfRunner};
 use crate::plan::Limits;
-use crate::scan::{self, Candidate, Kind};
 use crate::Progress;
-
-/// Why a PDF with no text layer is not indexed.
-const SCANNED: &str = "scanned: no text layer";
-
-/// Passages per call to the embedder; each batch is stored before the next starts.
-const EMBED_BATCH: usize = 16;
 
 /// How long a sync waits for another sync of the same collection to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Passages per call to the embedder; each batch is stored before the next starts.
+const EMBED_BATCH: usize = 16;
 
 /// What a sync read, stored, embedded and skipped.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -49,20 +49,21 @@ pub struct SyncReport {
     pub rebuilt: bool,
 }
 
+/// The stages a sync runs, each behind its contract.
+#[derive(Clone, Copy)]
+pub struct Stages<'a> {
+    pub source: &'a dyn Source,
+    pub parser: &'a dyn Parser,
+    pub chunker: &'a dyn Chunker,
+}
+
 /// Reads every Markdown and plain text file under `root`, embeds what is new and brings
 /// the index up to date. The model is loaded before the index is touched, so a missing
 /// model leaves the previous index usable.
 pub fn sync(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<SyncReport> {
     let config = config::load(root)?;
-    let home = embed::default_home()?;
-    let mut embedder = embed::load(
-        &home,
-        &root.join(config::CONFIG_FILE),
-        &config.model,
-        &HttpFetcher,
-        progress,
-    )?;
-    sync_with_runner(root, &mut embedder, progress, &this_runner()?)
+    let mut embedder = pipeline::embedder(root, &config, progress)?;
+    sync_with_runner(root, embedder.as_mut(), progress, &pipeline::pdf_runner()?)
 }
 
 /// Like [`sync`], with the embedder given by the caller. Tests use this with a fake.
@@ -71,7 +72,7 @@ pub fn sync_with(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
-    sync_with_runner(root, embedder, progress, &this_runner()?)
+    sync_with_runner(root, embedder, progress, &pipeline::pdf_runner()?)
 }
 
 /// Like [`sync_with`], with the program that reads PDFs given by the caller. Tests use this
@@ -92,15 +93,10 @@ pub fn sync_locked(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
-    sync_locked_with(root, embedder, progress, &this_runner()?)
+    sync_locked_with(root, embedder, progress, &pipeline::pdf_runner()?)
 }
 
-/// The runner that reads PDFs with the program running this sync.
-fn this_runner() -> Result<PdfRunner> {
-    PdfRunner::this_binary()
-        .map_err(|err| Error::Internal(format!("cannot find the program that reads PDFs: {err}")))
-}
-
+/// Wires the default stages to the folder and its index, then runs the sync.
 fn sync_locked_with(
     root: &Path,
     embedder: &mut dyn Embedder,
@@ -108,32 +104,57 @@ fn sync_locked_with(
     runner: &PdfRunner,
 ) -> Result<SyncReport> {
     let config = config::load(root)?;
-    let (candidates, mut skipped) = scan::scan(root, &config);
-    let (mut index, rebuilt) = Index::open_for_sync(root)?;
+    let (mut store, rebuilt) = pipeline::open_for_sync(root)?;
+    let source = pipeline::source(root, &config);
+    let parser = pipeline::parser(root, runner);
+    let chunker = pipeline::chunker();
+    let stages = Stages {
+        source: source.as_ref(),
+        parser: parser.as_ref(),
+        chunker: chunker.as_ref(),
+    };
+    let mut report = sync_stages(&stages, store.as_mut(), embedder, &config, progress)?;
+    report.rebuilt = rebuilt;
+    Ok(report)
+}
+
+/// Runs one sync over the given stages and store. Only the contracts are used here.
+pub fn sync_stages(
+    stages: &Stages,
+    store: &mut dyn Store,
+    embedder: &mut dyn Embedder,
+    config: &Config,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<SyncReport> {
+    let listing = stages.source.list()?;
+    let mut skipped = listing.skipped;
     let model = embedder.model_id().to_owned();
-    let chunking = config::chunking_text(&config);
+    let chunking = config::chunking_text(config);
     // A different model means every vector is stale, and other passage settings mean every
     // passage is cut differently; either way every file is read again.
-    let rebuild = index.stored_model()?.as_deref() != Some(model.as_str())
-        || index.chunking()?.as_deref() != Some(chunking.as_str());
-    let stored: HashMap<String, FileRecord> = index
-        .file_rows()?
+    let rebuild = store.meta_get(MODEL_KEY)?.as_deref() != Some(model.as_str())
+        || store.meta_get(CHUNKING_KEY)?.as_deref() != Some(chunking.as_str());
+    let stored: HashMap<String, FileRecord> = store
+        .files()?
         .into_iter()
         .map(|record| (record.path.clone(), record))
         .collect();
-    let plan = decide(&candidates, &stored, rebuild, &mut skipped, runner);
-    let passages = chunk_changed(&plan.changed, &config)?;
-    let embedded = embed_missing(&mut index, embedder, &passages, &model, progress)?;
-    let commit = plan.commit(passages, &model, &chunking);
-    index.commit(&commit)?;
+    let plan = decide(stages, &listing.items, &stored, rebuild, &mut skipped);
+    let limits = Limits {
+        max_chars: config.max_passage_chars,
+        overlap_chars: config.overlap_chars,
+    };
+    let passages = chunk_changed(&plan.changed, stages.chunker, &limits)?;
+    let embedded = embed_missing(store, embedder, &passages, &model, progress)?;
+    store.apply(&plan.commit(passages, &model, &chunking))?;
     Ok(SyncReport {
         files_read: plan.indexed,
-        passages: index.passage_count()?,
+        passages: store.counts()?.passages,
         embedded,
         changed: plan.changed.len(),
         removed: plan.removed.len(),
         skipped,
-        rebuilt,
+        rebuilt: false,
     })
 }
 
@@ -175,25 +196,16 @@ impl Plan {
     }
 }
 
-/// The text of a file, ready to be split into passages.
-#[derive(Debug, PartialEq, Eq)]
-enum Content {
-    /// Markdown or plain text.
-    Text(String),
-    /// A PDF's paragraphs, each with the page it starts on.
-    Pages(Vec<Paragraph>),
-}
-
 /// Compares the folder with the index. Only files whose size or time differ from the
 /// record are read; of those, a file whose content hash is unchanged is only refreshed.
 fn decide(
-    candidates: &[Candidate],
+    stages: &Stages,
+    items: &[Item],
     stored: &HashMap<String, FileRecord>,
     rebuild: bool,
     skipped: &mut Vec<(String, String)>,
-    runner: &PdfRunner,
 ) -> Plan {
-    let present: HashSet<&str> = candidates.iter().map(|c| c.rel.as_str()).collect();
+    let present: HashSet<&str> = items.iter().map(|item| item.rel.as_str()).collect();
     let mut plan = Plan {
         removed: stored
             .keys()
@@ -203,134 +215,98 @@ fn decide(
         ..Plan::default()
     };
     plan.removed.sort();
-    for candidate in candidates {
-        let row = stored.get(&candidate.rel);
+    for item in items {
+        let row = stored.get(&item.rel);
         match row {
-            Some(row) if !rebuild && same_stat(row, candidate) => {
+            Some(row) if !rebuild && same_stat(row, item) => {
                 if let Some(reason) = &row.skipped {
-                    skipped.push((candidate.rel.clone(), reason.clone()));
+                    skipped.push((item.rel.clone(), reason.clone()));
                 } else {
                     plan.indexed += 1;
                 }
             }
-            _ => read_candidate(candidate, row, rebuild, &mut plan, skipped, runner),
+            _ => read_item(stages, item, row, rebuild, &mut plan, skipped),
         }
     }
     plan
 }
 
-fn same_stat(row: &FileRecord, candidate: &Candidate) -> bool {
-    row.size == candidate.size && row.mtime_ns == candidate.mtime_ns
+/// Whether the record was made from an item with this size and change mark.
+pub(crate) fn same_stat(row: &FileRecord, item: &Item) -> bool {
+    row.size == item.size && item.mark == row.mtime_ns.to_string()
 }
 
-/// Reads one file whose metadata differs from its record and sorts it into the plan. A file
+/// Reads one item whose metadata differs from its record and sorts it into the plan. An item
 /// whose content hash is the same as its record, and that was indexed, is not parsed again.
-fn read_candidate(
-    candidate: &Candidate,
+fn read_item(
+    stages: &Stages,
+    item: &Item,
     row: Option<&FileRecord>,
     rebuild: bool,
     plan: &mut Plan,
     skipped: &mut Vec<(String, String)>,
-    runner: &PdfRunner,
 ) {
-    let bytes = match fs::read(&candidate.path) {
+    let bytes = match stages.source.read(&item.rel) {
         Ok(bytes) => bytes,
         Err(err) => {
-            let reason = format!("unreadable: {err}");
-            skipped.push((candidate.rel.clone(), reason.clone()));
-            let record = record_for(candidate, String::new(), Some(reason));
-            plan.changed.push((record, None));
+            let reason = format!("unreadable: {}", reason_of(&err));
+            skipped.push((item.rel.clone(), reason.clone()));
+            plan.changed
+                .push((record_for(item, String::new(), Some(reason)), None));
             return;
         }
     };
     let hash = index::sha256_hex(&bytes);
     let same_content = row.is_some_and(|row| row.sha256 == hash && row.skipped.is_none());
     if same_content && !rebuild {
-        plan.refreshed.push(record_for(candidate, hash, None));
+        plan.refreshed.push(record_for(item, hash, None));
         plan.indexed += 1;
         return;
     }
-    match content_of(candidate, &bytes, runner) {
+    match stages.parser.parse(&item.rel, &bytes) {
         Err(reason) => {
-            skipped.push((candidate.rel.clone(), reason.clone()));
+            skipped.push((item.rel.clone(), reason.clone()));
             plan.changed
-                .push((record_for(candidate, hash, Some(reason)), None));
+                .push((record_for(item, hash, Some(reason)), None));
         }
         Ok(content) => {
             plan.changed
-                .push((record_for(candidate, hash, None), Some(content)));
+                .push((record_for(item, hash, None), Some(content)));
             plan.indexed += 1;
         }
     }
 }
 
-/// The content of a file to index, or the reason it is skipped.
-fn content_of(
-    candidate: &Candidate,
-    bytes: &[u8],
-    runner: &PdfRunner,
-) -> std::result::Result<Content, String> {
-    match scan::kind_of(&candidate.path) {
-        Some(Kind::Pdf) => pdf_content(candidate, runner),
-        _ => text_of(bytes).map(Content::Text).map_err(str::to_owned),
+/// The text of a source error as a reason: the operating system's message for a file.
+fn reason_of(err: &Error) -> String {
+    match err {
+        Error::Io { source, .. } => source.to_string(),
+        other => other.to_string(),
     }
 }
 
-/// The paragraphs of a PDF, read in a child process; or the reason it is skipped.
-fn pdf_content(candidate: &Candidate, runner: &PdfRunner) -> std::result::Result<Content, String> {
-    match runner.extract(&candidate.path)? {
-        PdfText::Pages(pages) => {
-            let paragraphs = clean(&pages);
-            if paragraphs.is_empty() {
-                Err(SCANNED.to_owned())
-            } else {
-                Ok(Content::Pages(paragraphs))
-            }
-        }
-        PdfText::Scanned => Err(SCANNED.to_owned()),
-        PdfText::Encrypted => Err("encrypted".to_owned()),
-    }
-}
-
-fn record_for(candidate: &Candidate, sha256: String, skipped: Option<String>) -> FileRecord {
+fn record_for(item: &Item, sha256: String, skipped: Option<String>) -> FileRecord {
     FileRecord {
-        path: candidate.rel.clone(),
-        size: candidate.size,
-        mtime_ns: candidate.mtime_ns,
+        path: item.rel.clone(),
+        size: item.size,
+        // The index keeps the change mark as a number; a mark that is not one is stored as
+        // zero, so the file is read again on the next sync and its hash decides.
+        mtime_ns: item.mark.parse().unwrap_or(0),
         sha256,
         skipped,
     }
 }
 
-/// The text of a file, or the reason it cannot be indexed.
-fn text_of(bytes: &[u8]) -> std::result::Result<String, &'static str> {
-    let text = String::from_utf8(bytes.to_vec()).map_err(|_| "not UTF-8")?;
-    if text.trim().is_empty() {
-        return Err("empty");
-    }
-    Ok(text)
-}
-
 /// Splits every changed file into passages, each with the hash of its text.
 fn chunk_changed(
     changed: &[(FileRecord, Option<Content>)],
-    config: &Config,
+    chunker: &dyn Chunker,
+    limits: &Limits,
 ) -> Result<Vec<(Entry, String)>> {
-    let limits = Limits {
-        max_chars: config.max_passage_chars,
-        overlap_chars: config.overlap_chars,
-    };
     let mut passages = Vec::new();
     for (record, content) in changed {
         let Some(content) = content else { continue };
-        let parts = match content {
-            Content::Text(text) => match scan::kind_of(Path::new(&record.path)) {
-                Some(Kind::Markdown) => chunk_markdown(text, &limits)?,
-                _ => chunk_text(text, &limits)?,
-            },
-            Content::Pages(paragraphs) => chunk_pages(paragraphs, &limits)?,
-        };
-        for part in parts {
+        for part in chunker.chunk(content, limits)? {
             let hash = index::sha256_hex(part.text.as_bytes());
             let entry = Entry {
                 file: record.path.clone(),
@@ -345,25 +321,25 @@ fn chunk_changed(
 /// Embeds the texts that have no vector for `model` yet, storing each batch as it is done.
 /// Returns how many were embedded.
 fn embed_missing(
-    index: &mut Index,
+    store: &mut dyn Store,
     embedder: &mut dyn Embedder,
     passages: &[(Entry, String)],
     model: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<usize> {
-    let cached = index.cached_hashes(model)?;
+    let cached = store.cached_hashes(model)?;
     let mut queued = HashSet::new();
     let missing: Vec<(&str, &str)> = passages
         .iter()
         .filter(|(_, hash)| !cached.contains(hash) && queued.insert(hash.as_str()))
         .map(|(entry, hash)| (hash.as_str(), entry.passage.text.as_str()))
         .collect();
-    embed_batches(index, embedder, &missing, model, progress)?;
+    embed_batches(store, embedder, &missing, model, progress)?;
     Ok(missing.len())
 }
 
 fn embed_batches(
-    index: &mut Index,
+    store: &mut dyn Store,
     embedder: &mut dyn Embedder,
     missing: &[(&str, &str)],
     model: &str,
@@ -387,7 +363,7 @@ fn embed_batches(
             .zip(&vectors)
             .map(|((hash, _), vector)| (*hash, vector.as_slice()))
             .collect();
-        index.store_vectors(model, &items)?;
+        store.store_vectors(model, &items)?;
         done += batch.len();
         progress(Progress::Embed {
             done,
@@ -423,12 +399,5 @@ mod tests {
         assert_eq!(eta(Duration::from_secs(10), 5, 25), Some(40));
         assert_eq!(eta(Duration::from_secs(10), 0, 25), None);
         assert_eq!(eta(Duration::from_secs(10), 25, 25), Some(0));
-    }
-
-    #[test]
-    fn empty_and_non_utf8_files_are_skipped_with_a_reason() {
-        assert_eq!(text_of(b"  \n"), Err("empty"));
-        assert_eq!(text_of(&[0xff, 0xfe]), Err("not UTF-8"));
-        assert_eq!(text_of(b"hello"), Ok("hello".to_owned()));
     }
 }

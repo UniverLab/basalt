@@ -184,9 +184,3 @@ impl std::error::Error for Error {
         }
     }
 }
-
-impl From<rusqlite::Error> for Error {
-    fn from(err: rusqlite::Error) -> Self {
-        Self::Db(err.to_string())
-    }
-}

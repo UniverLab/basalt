@@ -1,77 +1,19 @@
 //! `query`: word, meaning or hybrid search over the index, with the JSON contract for agents.
 
 use std::path::Path;
-use std::str::FromStr;
 
 use serde_json::{json, Value};
 
 use crate::config;
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
-use crate::fuse::{rrf, RRF_K};
-use crate::index::{Entry, Index};
+use crate::pipeline;
+
+pub use crate::contract::{Hit, Mode, Ranks};
+pub use crate::index::match_expression;
 
 /// Version of the `--json` document. Bump it only when the shape changes.
 pub const JSON_VERSION: u64 = 4;
-
-/// How many passages each search contributes to the fused ranking.
-const CANDIDATES: usize = 50;
-
-/// Which searches a query runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Passages that contain the words.
-    Words,
-    /// Passages whose meaning is near the query.
-    Meaning,
-    /// Both, merged with reciprocal rank fusion. The default.
-    Hybrid,
-}
-
-impl Mode {
-    /// Name used on the command line and in the JSON output.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Words => "words",
-            Self::Meaning => "meaning",
-            Self::Hybrid => "hybrid",
-        }
-    }
-}
-
-impl FromStr for Mode {
-    type Err = String;
-
-    fn from_str(text: &str) -> std::result::Result<Self, Self::Err> {
-        match text {
-            "words" => Ok(Self::Words),
-            "meaning" => Ok(Self::Meaning),
-            "hybrid" => Ok(Self::Hybrid),
-            other => Err(format!(
-                "{other} is not a mode; use words, meaning or hybrid"
-            )),
-        }
-    }
-}
-
-/// 1-based rank of a passage in each search, when that search found it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ranks {
-    pub words: Option<usize>,
-    pub meaning: Option<usize>,
-}
-
-/// A passage that matched a query.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Hit {
-    pub entry: Entry,
-    /// The search that ranked it: `words`, `meaning`, or `hybrid` when both did.
-    pub found_by: Mode,
-    pub ranks: Ranks,
-    /// Fused score; higher is better.
-    pub score: f64,
-}
 
 /// Passages for `text`, best first, at most `limit`.
 ///
@@ -84,57 +26,26 @@ pub fn query(
     limit: usize,
     embedder: Option<&mut dyn Embedder>,
 ) -> Result<Vec<Hit>> {
-    let expression = match_expression(text).ok_or(Error::EmptyQuery)?;
-    let index = Index::open_existing(root)?;
-    let words: Vec<i64> = if mode == Mode::Meaning {
-        Vec::new()
-    } else {
-        index
-            .search(&expression, CANDIDATES)?
-            .iter()
-            .map(|f| f.id)
-            .collect()
-    };
-    let meaning = if mode == Mode::Words {
-        Vec::new()
+    if match_expression(text).is_none() {
+        return Err(Error::EmptyQuery);
+    }
+    let store = pipeline::open_existing(root)?;
+    let vector = if mode == Mode::Words {
+        None
     } else {
         verify_model(root)?;
         let embedder = embedder.ok_or_else(|| {
             Error::Model("this search needs the embedding model, which was not loaded".to_owned())
         })?;
-        let vector = embedder.embed_query(text)?;
-        index.nearest(&vector, CANDIDATES)?
+        Some(embedder.embed_query(text)?)
     };
-    let lists = match mode {
-        Mode::Words => vec![words.clone()],
-        Mode::Meaning => vec![meaning.clone()],
-        Mode::Hybrid => vec![words.clone(), meaning.clone()],
-    };
-    let fused: Vec<_> = rrf(&lists, RRF_K).into_iter().take(limit).collect();
-    let ids: Vec<i64> = fused.iter().map(|f| f.id).collect();
-    let found = index.passages(&ids)?;
-    Ok(found
-        .into_iter()
-        .zip(&fused)
-        .map(|(found, fused)| {
-            let ranks = Ranks {
-                words: rank_of(&words, found.id),
-                meaning: rank_of(&meaning, found.id),
-            };
-            Hit {
-                entry: found.entry,
-                found_by: found_by(mode, ranks),
-                ranks,
-                score: fused.score,
-            }
-        })
-        .collect())
+    pipeline::retriever().retrieve(store.as_ref(), text, vector.as_deref(), mode, limit)
 }
 
 /// Fails with `ModelMismatch` when the index was not built with the model `basalt.toml` names.
 pub fn verify_model(root: &Path) -> Result<()> {
     let configured = config::load(root)?.model;
-    let stored = Index::open_existing(root)?.stored_model()?;
+    let stored = pipeline::stored_model(root)?;
     if stored.as_deref() == Some(configured.as_str()) {
         Ok(())
     } else {
@@ -142,34 +53,6 @@ pub fn verify_model(root: &Path) -> Result<()> {
     }
 }
 
-/// Turns free text into an FTS5 expression: each word is a quoted term, all must match.
-/// The tokenizer folds case and accents, so `calibracion` also matches `calibración`.
-#[must_use]
-pub fn match_expression(text: &str) -> Option<String> {
-    let terms: Vec<String> = text
-        .split_whitespace()
-        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
-}
-
-fn rank_of(list: &[i64], id: i64) -> Option<usize> {
-    list.iter().position(|item| *item == id).map(|p| p + 1)
-}
-
-fn found_by(mode: Mode, ranks: Ranks) -> Mode {
-    match mode {
-        Mode::Hybrid => match (ranks.words, ranks.meaning) {
-            (Some(_), Some(_)) => Mode::Hybrid,
-            (None, _) => Mode::Meaning,
-            _ => Mode::Words,
-        },
-        other => other,
-    }
-}
-
-/// The `--json` document for a failed command.
-#[must_use]
 pub fn error_json(err: &Error) -> Value {
     json!({
         "version": JSON_VERSION,
@@ -200,6 +83,7 @@ pub fn hit_json(hit: &Hit) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::retrieve::found_by;
 
     #[test]
     fn words_are_quoted_and_quotes_doubled() {

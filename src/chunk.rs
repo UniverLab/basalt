@@ -6,6 +6,7 @@
 //! opens with the trailing paragraphs of the previous one. The decision on where
 //! passages start and end is taken by [`crate::plan`].
 
+use crate::contract::{Chunker, Content};
 use crate::error::{Error, Result};
 use crate::plan::{plan, Limits, PlanError, Span};
 
@@ -22,6 +23,27 @@ pub struct Passage {
     pub page_start: Option<usize>,
     pub page_end: Option<usize>,
     pub text: String,
+}
+
+/// The first [`Chunker`]: Markdown by heading and block, plain text by paragraph, and PDFs by
+/// page-aware paragraph.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Splitter;
+
+impl Chunker for Splitter {
+    fn chunk(&self, content: &Content, limits: &Limits) -> Result<Vec<Passage>> {
+        match content {
+            Content::Text {
+                markdown: true,
+                text,
+            } => chunk_markdown(text, limits),
+            Content::Text {
+                markdown: false,
+                text,
+            } => chunk_text(text, limits),
+            Content::Pages(paragraphs) => chunk_pages(paragraphs, limits),
+        }
+    }
 }
 
 /// Splits Markdown into passages by heading, then by paragraph.
