@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use basalt_rag::embed::fake::FakeEmbedder;
-use basalt_rag::index::index_path;
+use basalt_rag::index::{index_path, SCHEMA_VERSION};
 use basalt_rag::status::{status, Report, Verdict};
 use basalt_rag::{init, sync_with};
 use tempfile::TempDir;
@@ -259,7 +259,7 @@ fn an_older_layout_is_out_of_date_with_the_sync_fix() {
 #[test]
 fn a_newer_layout_is_broken_with_the_update_fix_and_changes_nothing() {
     let dir = synced_collection();
-    set_layout_version(dir.path(), "4");
+    set_layout_version(dir.path(), &(SCHEMA_VERSION + 1).to_string());
     let before = fs::read(index_path(dir.path())).expect("index bytes");
     let home = TempDir::new().expect("home");
     let report = report_of(&dir, &home);

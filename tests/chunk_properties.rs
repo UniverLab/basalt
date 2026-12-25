@@ -60,6 +60,9 @@ fn cut(strategy: Strategy, max: usize, overlap: usize) -> Cut<'static> {
         threshold: 0.9,
         measure: &CHARS,
         sentence_vectors: None,
+        parent_max: None,
+        context: false,
+        model: None,
     }
 }
 

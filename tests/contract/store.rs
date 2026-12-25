@@ -33,6 +33,7 @@ pub fn fill(store: &mut dyn Store, file: &str, text: &str, axis: usize) {
             page_end: None,
             text: text.to_owned(),
         },
+        context: String::new(),
     };
     let record = FileRecord {
         path: file.to_owned(),
@@ -43,6 +44,7 @@ pub fn fill(store: &mut dyn Store, file: &str, text: &str, axis: usize) {
     };
     store
         .apply(&Commit {
+            parents: Vec::new(),
             drop_files: vec![file.to_owned()],
             passages: vec![(entry, hash)],
             files: vec![record],
@@ -96,6 +98,7 @@ pub fn check_store(store: &mut dyn Store) {
     // Dropping a file removes its passages: the words are no longer found.
     store
         .apply(&Commit {
+            parents: Vec::new(),
             drop_files: vec!["a.md".to_owned()],
             passages: Vec::new(),
             files: Vec::new(),
@@ -113,6 +116,7 @@ pub fn check_store(store: &mut dyn Store) {
     // never read.
     store
         .apply(&Commit {
+            parents: Vec::new(),
             drop_files: Vec::new(),
             passages: Vec::new(),
             files: vec![

@@ -117,6 +117,13 @@ pub struct Cut<'a> {
     pub threshold: f64,
     pub measure: &'a dyn Measure,
     pub sentence_vectors: Option<&'a [Vec<f32>]>,
+    /// Longest parent, when the index keeps parents; `None` otherwise.
+    pub parent_max: Option<usize>,
+    /// Whether the title and heading path go before each embedded passage.
+    pub context: bool,
+    /// Counts tokens of the embedding model, when the sync has the model. The context is
+    /// shortened until the passage with it fits in the model's limit; `None` keeps it whole.
+    pub model: Option<&'a dyn Measure>,
 }
 
 /// Cuts parsed content into passages.
@@ -150,6 +157,11 @@ pub trait Store {
     fn search_vector(&self, vector: &[f32], limit: usize) -> Result<Vec<i64>>;
     /// The passages with these ids, in the order given.
     fn passages(&self, ids: &[i64]) -> Result<Vec<Found>>;
+    /// The parents with these ids, in the order given. Empty for an index without parents.
+    fn parents(&self, ids: &[i64]) -> Result<Vec<Found>>;
+    /// The parent of each passage with these ids, in the order given; `None` when the
+    /// passage has no parent.
+    fn parent_ids(&self, ids: &[i64]) -> Result<Vec<Option<i64>>>;
     /// Hashes of the passage texts that already have a vector for `model`.
     fn cached_hashes(&self, model: &str) -> Result<HashSet<String>>;
     /// Stores vectors for passage texts, keyed by the hash of each text.
@@ -185,6 +197,30 @@ pub trait Retriever {
 pub struct Entry {
     pub file: String,
     pub passage: Passage,
+    /// The context line put before the passage in its embedded and word-indexed text; empty
+    /// when `[chunk] context` is off. Never shown.
+    pub context: String,
+}
+
+impl Entry {
+    /// The text that is embedded and indexed by words: the context, a newline, then the text.
+    #[must_use]
+    pub fn embedded_text(&self) -> String {
+        if self.context.is_empty() {
+            self.passage.text.clone()
+        } else {
+            format!("{}\n{}", self.context, self.passage.text)
+        }
+    }
+}
+
+/// Where a passage sits in its file: lines for Markdown and text, pages for a PDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    pub start_line: usize,
+    pub end_line: usize,
+    pub page_start: Option<usize>,
+    pub page_end: Option<usize>,
 }
 
 /// A passage found by a search, with its rowid, which links it to its vector.
@@ -212,8 +248,11 @@ pub struct FileRecord {
 pub struct Commit {
     /// Files whose passages, vectors and record are removed first.
     pub drop_files: Vec<String>,
-    /// New passages, each with the hash of its text. Vectors come from the cache.
+    /// New passages, each with the hash of its embedded text. Vectors come from the cache.
     pub passages: Vec<(Entry, String)>,
+    /// Parents to store, each with the indexes (into `passages`) of the passages it holds.
+    /// The entry's passage is the parent: its whole text and its lines or pages.
+    pub parents: Vec<(Entry, Vec<usize>)>,
     /// Records written after the passages.
     pub files: Vec<FileRecord>,
     /// Model that made the vectors; recorded in the index.
@@ -276,4 +315,7 @@ pub struct Hit {
     pub ranks: Ranks,
     /// Fused score; higher is better.
     pub score: f64,
+    /// With parents on: where the passages that found this parent sit, best first. Empty
+    /// when the index has no parents.
+    pub matched: Vec<Location>,
 }

@@ -13,7 +13,7 @@ use crate::init::state_dir;
 use crate::pipeline;
 use crate::vectors;
 
-pub use crate::contract::{Hit, Mode, Ranks};
+pub use crate::contract::{Hit, Location, Mode, Ranks};
 pub use crate::index::match_expression;
 
 /// Version of the `--json` document. Bump it only when the shape changes.
@@ -133,7 +133,7 @@ pub fn hit_json(hit: &Hit) -> Value {
     let passage = &hit.entry.passage;
     // A PDF passage has pages instead of lines, so its line numbers are null.
     let lines = passage.page_start.is_none();
-    json!({
+    let mut value = json!({
         "file": hit.entry.file,
         "heading_path": passage.heading_path,
         "start_line": lines.then_some(passage.start_line),
@@ -144,6 +144,22 @@ pub fn hit_json(hit: &Hit) -> Value {
         "found_by": hit.found_by.name(),
         "ranks": { "words": hit.ranks.words, "meaning": hit.ranks.meaning },
         "score": hit.score,
+    });
+    if let Some(object) = value.as_object_mut().filter(|_| !hit.matched.is_empty()) {
+        let matched: Vec<Value> = hit.matched.iter().map(location_json).collect();
+        object.insert("matched".to_owned(), Value::Array(matched));
+    }
+    value
+}
+
+/// The JSON of where a matched passage sits, shaped like the location fields of a hit.
+fn location_json(location: &Location) -> Value {
+    let lines = location.page_start.is_none();
+    json!({
+        "start_line": lines.then_some(location.start_line),
+        "end_line": lines.then_some(location.end_line),
+        "page_start": location.page_start,
+        "page_end": location.page_end,
     })
 }
 

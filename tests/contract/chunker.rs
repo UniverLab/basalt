@@ -17,6 +17,9 @@ fn cut(max_chars: usize, overlap_chars: usize) -> Cut<'static> {
         threshold: 0.9,
         measure: &CHARS,
         sentence_vectors: None,
+        parent_max: None,
+        context: false,
+        model: None,
     }
 }
 

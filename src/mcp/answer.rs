@@ -101,6 +101,7 @@ mod tests {
                         page_start: None,
                         page_end: None,
                     },
+                    context: String::new(),
                 },
                 found_by: Mode::Words,
                 ranks: Ranks {
@@ -108,6 +109,7 @@ mod tests {
                     meaning: None,
                 },
                 score: 0.0,
+                matched: Vec::new(),
             },
         }
     }

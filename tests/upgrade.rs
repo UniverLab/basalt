@@ -137,8 +137,13 @@ fn an_older_index_is_upgraded_in_place_and_keeps_its_passages() {
         index.nearest(&axis(0), 1).expect("nearest"),
         vec![found[0].id]
     );
+    // The upgrade adds the parent link empty: nothing is a parent until a sync makes one.
+    assert_eq!(
+        index.parent_ids(&[found[0].id]).expect("parent ids"),
+        vec![None]
+    );
     drop(index);
-    assert_eq!(stored_version(dir.path()), "3");
+    assert_eq!(stored_version(dir.path()), "4");
 }
 
 #[test]
@@ -148,7 +153,7 @@ fn sync_rebuilds_an_older_index_that_cannot_be_upgraded() {
     let report = sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
     assert!(report.rebuilt);
     assert_eq!(report.passages, 1);
-    assert_eq!(stored_version(dir.path()), "3");
+    assert_eq!(stored_version(dir.path()), "4");
     let found = Index::open_existing(dir.path())
         .expect("index exists")
         .search("lathe", 5)
@@ -175,7 +180,7 @@ fn a_newer_index_is_refused_by_every_command_and_left_untouched() {
     Connection::open(index_path(dir.path()))
         .expect("index file opens")
         .execute(
-            "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+            "UPDATE meta SET value = '5' WHERE key = 'schema_version'",
             [],
         )
         .expect("version changed");

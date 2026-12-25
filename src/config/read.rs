@@ -7,8 +7,8 @@ use std::path::Path;
 use toml::{Table, Value};
 
 use super::{
-    Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, MODES, PROVIDERS, SOURCE_TYPES,
-    STORE_TYPES, STRATEGIES, UNITS,
+    Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, CONTEXTS, MODES, PROVIDERS,
+    SOURCE_TYPES, STORE_TYPES, STRATEGIES, UNITS,
 };
 use crate::error::{Error, Result};
 use crate::registry;
@@ -213,6 +213,9 @@ fn chunk(path: &Path, table: &Table) -> Result<Chunk> {
             "strategy",
             "unit",
             "semantic_threshold",
+            "parent",
+            "parent_max",
+            "context",
         ],
     )?;
     let defaults = Config::default().chunk;
@@ -241,13 +244,37 @@ fn chunk(path: &Path, table: &Table) -> Result<Chunk> {
         }
         Some(value) => Some(value),
     };
+    let (parent, parent_max) = parents(path, table, max)?;
+    let context = choice(path, "chunk", table, "context", CONTEXTS, false, "none")?;
     Ok(Chunk {
         max_passage_chars: max,
         overlap_chars: overlap,
         strategy,
         unit,
         semantic_threshold,
+        parent,
+        parent_max,
+        context,
     })
+}
+
+/// `parent` and `parent_max`: the parent_max key needs parent = true, and must be larger than
+/// the passage (`max`), so that every parent holds more than one passage at its longest.
+fn parents(path: &Path, table: &Table, max: usize) -> Result<(bool, Option<usize>)> {
+    let parent = flag(path, "chunk", table, "parent")?.unwrap_or(false);
+    let parent_max = count(path, "chunk", table, "parent_max")?;
+    match parent_max {
+        None => Ok((parent, None)),
+        Some(_) if !parent => Err(fail(
+            path,
+            "[chunk] parent_max needs parent = true; without it no parents are kept",
+        )),
+        Some(limit) if limit <= max => Err(fail(
+            path,
+            format!("[chunk] parent_max ({limit}) must be larger than max_passage_chars ({max})"),
+        )),
+        Some(limit) => Ok((parent, Some(limit))),
+    }
 }
 
 fn embed(path: &Path, table: &Table) -> Result<Embed> {

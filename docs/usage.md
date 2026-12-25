@@ -55,6 +55,8 @@ Only one `sync` runs in a collection at a time. A second one waits up to 30 seco
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `chunk.max_passage_chars`. `[chunk] strategy` chooses the cut: `markdown` (the default, above), `recursive` (sections, then paragraphs, sentences and words, cutting only what is too long), `fixed` (equal windows, ignoring headings; a window takes the heading path its lines share) or `semantic` (cuts where the meaning of neighbouring sentences changes, using the embedding model; `sync` makes the vectors). `[chunk] unit = "tokens"` counts the limit and the overlap in tokens of the embedding model instead of characters. `[chunk] semantic_threshold` (from 0 to 1, default 0.9) is refused with any other strategy. `preview` does not load the model, so it refuses `semantic` and `unit = "tokens"`; run `sync` for those.
 
+`[chunk] parent = true` also keeps parents: whole neighbouring passages of the same section, up to `chunk.parent_max` (default four times `chunk.max_passage_chars`, and larger than it). Searches still match the small passages, but a result is the parent: its text and its lines or pages, with `matched`, the places of the passages that found it. Several passages of one parent give one result, and `--limit` counts parents. `[chunk] context = "headings"` puts the document title and the heading path before each passage in the text that is embedded and matched by words; the text shown never carries it. The context is at most 200 characters, its title at most 80, and it is never written by a language model. `none` is the default. With both settings off, results are the same as before.
+
 PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` (or `page 3` when it is one page) where Markdown cites lines. Words split by a hyphen at a line end are joined. A header, footer or page number is left out when the same line repeats on at least half of the pages, in a document of three pages or more.
 
 - Each PDF is read in its own process with a 30-second limit. A file that crashes or runs past the limit is reported by name with the reason (`crashed: ...` or `timed out`), and the rest of the sync goes on. A failed file is not read again until it changes.
@@ -283,6 +285,9 @@ overlap_chars = 200           # units repeated at the start of the next passage
 strategy = "markdown"         # markdown, recursive, fixed or semantic
 unit = "chars"                # chars, or tokens of the embedding model
 # semantic_threshold = 0.9    # with strategy = "semantic" only: where it cuts, from 0 to 1
+# parent = false               # true also keeps parents, returned by results
+# parent_max = 6400             # with parent = true only: longest parent, larger than max_passage_chars
+# context = "none"              # none or headings: title and heading path before each passage
 
 [embed]
 provider = "onnx"             # only onnx for now

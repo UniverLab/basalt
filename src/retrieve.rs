@@ -1,7 +1,10 @@
 //! `retrieve`: the hybrid retriever. It runs the word and meaning searches a mode needs,
 //! and fuses their ranked lists with reciprocal rank fusion. Fusion lives only here.
 
-use crate::contract::{Retriever, Store};
+use std::collections::HashMap;
+
+use crate::chunk::Passage;
+use crate::contract::{Found, Location, Retriever, Store};
 use crate::error::{Error, Result};
 use crate::fuse::{rrf, rrf_weighted, RRF_K};
 use crate::query::{Hit, Mode, Ranks};
@@ -52,7 +55,7 @@ impl Retriever for HybridRetriever {
             })?;
             store.search_vector(vector, CANDIDATES)?
         };
-        let fused: Vec<_> = match mode {
+        let fused = match mode {
             Mode::Words => rrf(std::slice::from_ref(&words), RRF_K),
             Mode::Meaning => rrf(std::slice::from_ref(&meaning), RRF_K),
             Mode::Hybrid => rrf_weighted(
@@ -62,29 +65,127 @@ impl Retriever for HybridRetriever {
                 ],
                 RRF_K,
             ),
-        }
-        .into_iter()
-        .take(limit)
-        .collect();
-        let ids: Vec<i64> = fused.iter().map(|f| f.id).collect();
-        let found = store.passages(&ids)?;
-        Ok(found
-            .into_iter()
-            .zip(&fused)
-            .map(|(found, fused)| {
-                let ranks = Ranks {
-                    words: rank_of(&words, found.id),
-                    meaning: rank_of(&meaning, found.id),
-                };
-                Hit {
-                    entry: found.entry,
-                    found_by: found_by(mode, ranks),
-                    ranks,
-                    score: fused.score,
-                }
-            })
-            .collect())
+        };
+        results(store, &fused, mode, &words, &meaning, limit)
     }
+}
+
+/// The hits for the fused ranking: passages grouped by parent (a passage with no parent stands
+/// alone), at most `limit` of them. A parent's hit is the parent, with the places of the
+/// passages that found it in `matched`.
+fn results(
+    store: &dyn Store,
+    fused: &[crate::fuse::Fused],
+    mode: Mode,
+    words: &[i64],
+    meaning: &[i64],
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    let ranked: Vec<(i64, Option<i64>)> = fused
+        .iter()
+        .map(|f| f.id)
+        .zip(store.parent_ids(&fused.iter().map(|f| f.id).collect::<Vec<_>>())?)
+        .collect();
+    let groups = first_per_parent(&ranked, limit);
+    let member_ids: Vec<i64> = groups
+        .iter()
+        .flat_map(|g| g.members.iter().copied())
+        .collect();
+    let found: HashMap<i64, Found> = store
+        .passages(&member_ids)?
+        .into_iter()
+        .map(|found| (found.id, found))
+        .collect();
+    let mut hits = Vec::with_capacity(groups.len());
+    for group in &groups {
+        let Some(&best) = group.members.first() else {
+            continue;
+        };
+        let Some(own) = found.get(&best) else {
+            continue;
+        };
+        let score = fused.iter().find(|f| f.id == best).map_or(0.0, |f| f.score);
+        let ranks = Ranks {
+            words: rank_of(words, best),
+            meaning: rank_of(meaning, best),
+        };
+        let (entry, matched) = match group.parent {
+            Some(parent) => {
+                let entry = store
+                    .parents(&[parent])?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| {
+                        Error::Internal(format!("passage points at missing parent {parent}"))
+                    })?
+                    .entry;
+                let matched = group
+                    .members
+                    .iter()
+                    .filter_map(|id| found.get(id))
+                    .map(|found| locate(&found.entry.passage))
+                    .collect();
+                (entry, matched)
+            }
+            None => (own.entry.clone(), Vec::new()),
+        };
+        hits.push(Hit {
+            entry,
+            found_by: found_by(mode, ranks),
+            ranks,
+            score,
+            matched,
+        });
+    }
+    Ok(hits)
+}
+
+/// Where a passage sits in its file.
+fn locate(passage: &Passage) -> Location {
+    Location {
+        start_line: passage.start_line,
+        end_line: passage.end_line,
+        page_start: passage.page_start,
+        page_end: passage.page_end,
+    }
+}
+
+/// A result of a query: a parent, or a passage with no parent. `members` are the passages that
+/// found it, best first; the first one is the best.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Group {
+    pub(crate) parent: Option<i64>,
+    pub(crate) members: Vec<i64>,
+}
+
+/// Groups ranked passages by parent, best first. `ranked` holds each passage id with its
+/// parent, best first. A group takes the place of its best passage, and the passages of one
+/// parent give one group. A passage with no parent is a group of its own. At most `limit` groups.
+#[must_use]
+pub(crate) fn first_per_parent(ranked: &[(i64, Option<i64>)], limit: usize) -> Vec<Group> {
+    #[derive(PartialEq, Eq, Hash)]
+    enum Key {
+        Parent(i64),
+        Passage(i64),
+    }
+    let mut index: HashMap<Key, usize> = HashMap::new();
+    let mut groups: Vec<Group> = Vec::new();
+    for &(id, parent) in ranked {
+        let key = match parent {
+            Some(parent) => Key::Parent(parent),
+            None => Key::Passage(id),
+        };
+        if let Some(group) = index.get(&key).and_then(|&slot| groups.get_mut(slot)) {
+            group.members.push(id);
+        } else if groups.len() < limit {
+            index.insert(key, groups.len());
+            groups.push(Group {
+                parent,
+                members: vec![id],
+            });
+        }
+    }
+    groups
 }
 
 pub(crate) fn rank_of(list: &[i64], id: i64) -> Option<usize> {
@@ -99,5 +200,58 @@ pub(crate) fn found_by(mode: Mode, ranks: Ranks) -> Mode {
             _ => Mode::Words,
         },
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_per_parent, Group};
+
+    fn group(parent: Option<i64>, members: &[i64]) -> Group {
+        Group {
+            parent,
+            members: members.to_vec(),
+        }
+    }
+
+    #[test]
+    fn passages_of_one_parent_give_one_group_placed_by_the_best() {
+        let ranked = [(10, Some(1)), (11, Some(2)), (12, Some(1))];
+        assert_eq!(
+            first_per_parent(&ranked, 10),
+            vec![group(Some(1), &[10, 12]), group(Some(2), &[11])]
+        );
+    }
+
+    #[test]
+    fn the_limit_counts_parents_not_passages() {
+        let ranked = [(10, Some(1)), (11, Some(1)), (12, Some(2)), (13, Some(3))];
+        assert_eq!(
+            first_per_parent(&ranked, 2),
+            vec![group(Some(1), &[10, 11]), group(Some(2), &[12])]
+        );
+    }
+
+    #[test]
+    fn a_limit_of_zero_gives_nothing() {
+        assert!(first_per_parent(&[(10, Some(1))], 0).is_empty());
+    }
+
+    #[test]
+    fn passages_without_a_parent_stand_alone() {
+        let ranked = [(10, None), (11, None), (12, None)];
+        assert_eq!(
+            first_per_parent(&ranked, 2),
+            vec![group(None, &[10]), group(None, &[11])]
+        );
+    }
+
+    #[test]
+    fn a_parent_and_a_passage_with_the_same_number_do_not_merge() {
+        let ranked = [(1, Some(1)), (1, None)];
+        assert_eq!(
+            first_per_parent(&ranked, 10),
+            vec![group(Some(1), &[1]), group(None, &[1])]
+        );
     }
 }

@@ -26,6 +26,8 @@ pub const MODES: &[&str] = &["words", "meaning", "hybrid"];
 /// Values `[chunk] strategy` and `[chunk] unit` accept.
 pub const STRATEGIES: &[&str] = &["markdown", "recursive", "fixed", "semantic"];
 pub const UNITS: &[&str] = &["chars", "tokens"];
+/// Values `[chunk] context` accepts: none, or the document title and heading path.
+pub const CONTEXTS: &[&str] = &["none", "headings"];
 /// Default cut point of `semantic`: the percentile of distances above which a cut is made.
 pub const SEMANTIC_THRESHOLD: f64 = 0.9;
 
@@ -47,6 +49,9 @@ pub const TEMPLATE: &str = "\
 # strategy = \"markdown\"           # markdown, recursive, fixed or semantic
 # unit = \"chars\"                  # chars or tokens (tokens of the embedding model)
 # semantic_threshold = 0.9         # with strategy = semantic only: where it cuts, from 0 to 1
+# parent = false                   # true also keeps parents: whole sections that results return
+# parent_max = 6400                # with parent = true only: longest parent (default 4 x max)
+# context = \"none\"                # none or headings: title and heading path before each passage
 
 [embed]
 # provider = \"onnx\"               # how the meaning vectors are made; only onnx for now
@@ -99,6 +104,14 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_none_context(value: &String) -> bool {
+    value == "none"
+}
+
 /// `[parse]`: no keys yet.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Parse {}
@@ -115,6 +128,24 @@ pub struct Chunk {
     /// With `semantic` only: the percentile of distances at or above which a cut is made. `None`
     /// otherwise, so the printed settings do not carry a key the reader would refuse.
     pub semantic_threshold: Option<f64>,
+    /// Whether the index also keeps parents: whole neighbouring passages that results return.
+    /// Written only when on, so the printed settings stay as short as before.
+    #[serde(skip_serializing_if = "is_false")]
+    pub parent: bool,
+    /// Longest parent, in the unit of `max_passage_chars`. `None` means four times the passage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_max: Option<usize>,
+    /// none or headings: whether the title and heading path go before each embedded passage.
+    #[serde(skip_serializing_if = "is_none_context")]
+    pub context: String,
+}
+
+impl Chunk {
+    /// Longest parent in the unit of the passages: `parent_max`, or four times `max_passage_chars`.
+    #[must_use]
+    pub fn parent_limit(&self) -> usize {
+        self.parent_max.unwrap_or(self.max_passage_chars * 4)
+    }
 }
 
 /// `[embed]`: the model that makes the meaning vectors.
@@ -165,6 +196,9 @@ impl Default for Config {
                 strategy: "markdown".to_owned(),
                 unit: "chars".to_owned(),
                 semantic_threshold: None,
+                parent: false,
+                parent_max: None,
+                context: "none".to_owned(),
             },
             embed: Embed {
                 provider: "onnx".to_owned(),
@@ -205,6 +239,15 @@ pub fn chunking_text(chunk: &Chunk) -> String {
         .filter(|t| *t != SEMANTIC_THRESHOLD)
     {
         text.push_str(&format!(";semantic_threshold={threshold}"));
+    }
+    if chunk.parent {
+        text.push_str(";parent=true");
+    }
+    if let Some(max) = chunk.parent_max {
+        text.push_str(&format!(";parent_max={max}"));
+    }
+    if chunk.context != "none" {
+        text.push_str(&format!(";context={}", chunk.context));
     }
     text
 }

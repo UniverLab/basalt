@@ -38,6 +38,7 @@ pub fn classify(empty: bool, has_meta: bool, recorded: Option<&str>) -> Layout {
 pub fn step_sql(version: u32) -> Option<&'static str> {
     match version {
         2 => Some(V2_TO_V3),
+        3 => Some(V3_TO_V4),
         _ => None,
     }
 }
@@ -59,3 +60,36 @@ INSERT INTO passages_v3 (rowid, file, heading_path, start_line, end_line, text, 
     SELECT rowid, file, heading_path, start_line, end_line, text, text_hash FROM passages;
 DROP TABLE passages;
 ALTER TABLE passages_v3 RENAME TO passages;";
+
+/// Version 3 to 4: passages gain the context column and the link to their parent, and the
+/// parents table is created. The passage rows are copied with their rowids, so their vectors
+/// still match; the new columns start empty, and no parent is made until a sync makes them.
+const V3_TO_V4: &str = "CREATE VIRTUAL TABLE passages_v4 USING fts5(
+    file UNINDEXED,
+    heading_path,
+    start_line UNINDEXED,
+    end_line UNINDEXED,
+    text,
+    text_hash UNINDEXED,
+    page_start UNINDEXED,
+    page_end UNINDEXED,
+    context,
+    parent_id UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+INSERT INTO passages_v4 (rowid, file, heading_path, start_line, end_line, text, text_hash,
+    page_start, page_end)
+    SELECT rowid, file, heading_path, start_line, end_line, text, text_hash,
+    page_start, page_end FROM passages;
+DROP TABLE passages;
+ALTER TABLE passages_v4 RENAME TO passages;
+CREATE TABLE IF NOT EXISTS parents (
+    id INTEGER PRIMARY KEY,
+    file TEXT NOT NULL,
+    heading_path TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    page_start INTEGER,
+    page_end INTEGER
+);";

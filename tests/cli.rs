@@ -253,6 +253,33 @@ fn query_takes_top_k_and_mode_from_basalt_toml() {
         results[0]["found_by"], "words",
         "mode of the file is the search"
     );
+    assert!(
+        results[0].get("matched").is_none(),
+        "without parents a hit has no matched key"
+    );
+}
+
+#[test]
+fn with_parents_one_result_lists_the_passages_that_found_it() {
+    let dir = configured_collection(
+        "[chunk]\nmax_passage_chars = 40\noverlap_chars = 0\nparent = true\nparent_max = 400\n\n[retrieve]\nmode = \"words\"\n",
+        &["# Gearbox\n\nThe gearbox needs oil every month.\n\nCheck the gearbox seals.\n"],
+    );
+    let output = run(dir.path(), &["query", "gearbox", "--json"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let document: Value = serde_json::from_str(&stdout(&output)).expect("json");
+    let results = document["results"].as_array().expect("results");
+    assert_eq!(
+        results.len(),
+        1,
+        "two passages of one parent give one result"
+    );
+    let matched = results[0]["matched"].as_array().expect("matched");
+    assert!(
+        matched.len() >= 2,
+        "each passage that mentions the word found the parent, got {}",
+        matched.len()
+    );
 }
 
 #[test]

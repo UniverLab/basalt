@@ -485,6 +485,7 @@ mod tests {
                 page_end: pages.map(|(_, last)| last),
                 text: String::new(),
             },
+            context: String::new(),
         }
     }
 

@@ -12,6 +12,7 @@
 use std::fs;
 
 use basalt_rag::chunk::Passage;
+use basalt_rag::contract::Store as _;
 use basalt_rag::embed::DIMENSIONS;
 use basalt_rag::index::{index_path, sha256_hex, Commit, Entry, FileRecord, Index};
 use basalt_rag::migrate::Layout;
@@ -29,6 +30,7 @@ fn entry(file: &str, text: &str, start: usize) -> Entry {
             page_end: None,
             text: text.to_owned(),
         },
+        context: String::new(),
     }
 }
 
@@ -227,6 +229,7 @@ fn empty_files_lists_read_files_without_passages_and_the_chunking_is_stored() {
         .commit(&Commit {
             drop_files: Vec::new(),
             passages: vec![(entry("a.md", text, 1), hash)],
+            parents: Vec::new(),
             files: vec![
                 record("a.md", None),
                 record("blank.md", None),
@@ -244,4 +247,80 @@ fn empty_files_lists_read_files_without_passages_and_the_chunking_is_stored() {
         Some("max_passage_chars=1600;overlap_chars=200")
     );
     assert_eq!(read.layout().expect("layout"), Layout::Current);
+}
+
+/// A parent of two passages of one section, with the lines and text the parent holds.
+fn parent_entry(file: &str, text: &str, lines: (usize, usize)) -> Entry {
+    Entry {
+        file: file.to_owned(),
+        passage: Passage {
+            heading_path: "Lab > Setup".to_owned(),
+            start_line: lines.0,
+            end_line: lines.1,
+            page_start: None,
+            page_end: None,
+            text: text.to_owned(),
+        },
+        context: String::new(),
+    }
+}
+
+#[test]
+fn parents_link_their_passages_and_passages_without_one_have_none() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut index = Index::open(dir.path()).expect("opens");
+    let first = entry("a.md", "first part", 1);
+    let second = entry("a.md", "second part", 4);
+    let lone = entry("b.md", "alone", 1);
+    let hashes = [
+        sha256_hex(first.passage.text.as_bytes()),
+        sha256_hex(second.passage.text.as_bytes()),
+        sha256_hex(lone.passage.text.as_bytes()),
+    ];
+    index
+        .store_vectors(
+            "model-x",
+            &[
+                (hashes[0].as_str(), axis(0).as_slice()),
+                (hashes[1].as_str(), axis(1).as_slice()),
+                (hashes[2].as_str(), axis(2).as_slice()),
+            ],
+        )
+        .expect("vectors");
+    let whole = parent_entry("a.md", "first part\n\nsecond part", (1, 5));
+    index
+        .commit(&Commit {
+            drop_files: Vec::new(),
+            passages: vec![
+                (first, hashes[0].clone()),
+                (second, hashes[1].clone()),
+                (lone, hashes[2].clone()),
+            ],
+            parents: vec![(whole, vec![0, 1])],
+            files: Vec::new(),
+            model: "model-x".to_owned(),
+            chunking: "max_passage_chars=1600;overlap_chars=200;parent=true".to_owned(),
+        })
+        .expect("commit");
+
+    let ids = index.search_words("part", 10).expect("search");
+    let parents = index.parent_ids(&ids).expect("parent ids");
+    assert_eq!(parents.len(), 2);
+    assert!(parents.iter().all(Option::is_some));
+    let found = index
+        .parents(&[parents[0].expect("parent")])
+        .expect("parent");
+    assert_eq!(found[0].entry.passage.text, "first part\n\nsecond part");
+    assert_eq!(
+        (
+            found[0].entry.passage.start_line,
+            found[0].entry.passage.end_line
+        ),
+        (1, 5)
+    );
+    let lone_id = index.search_words("alone", 10).expect("search")[0];
+    assert_eq!(
+        index.parent_ids(&[lone_id]).expect("parent ids"),
+        vec![None]
+    );
 }

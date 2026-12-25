@@ -17,6 +17,7 @@ use crate::contract::{
     Chunker, Commit, Content, Cut, Entry, FileRecord, Item, Measure, Parser, Source, Store,
     CHUNKING_KEY, MODEL_KEY,
 };
+
 use crate::embed::{Embedder, TokenMeasure};
 use crate::error::{Error, Result};
 use crate::index;
@@ -25,6 +26,9 @@ use crate::lock::SyncLock;
 use crate::pipeline::{self, PdfRunner};
 use crate::vectors;
 use crate::Progress;
+
+mod chunking;
+pub(crate) use chunking::{chunk_changed, Chunked};
 
 /// How long a sync waits for another sync of the same collection to finish. A watcher
 /// holds this lock only while it updates, so a manual sync waits out a short update.
@@ -215,20 +219,29 @@ pub fn sync_stages(
     } else {
         (HashMap::new(), 0)
     };
-    let passages = {
+    let chunked = {
         let token_measure = TokenMeasure(&*embedder);
         let measure: &dyn Measure = if chunk.unit == "tokens" {
             &token_measure
         } else {
             &Chars
         };
-        let cut = cut_for(chunk, measure)?;
+        let cut = Cut {
+            model: Some(&token_measure),
+            ..cut_for(chunk, measure)?
+        };
         chunk_changed(&plan.changed, stages.chunker, &cut, &sentence_vectors)?
     };
     let vectors = embed_missing(
-        store, embedder, cache, provider, &passages, &model, progress,
+        store,
+        embedder,
+        cache,
+        provider,
+        &chunked.passages,
+        &model,
+        progress,
     )?;
-    store.apply(&plan.commit(passages, &model, &chunking))?;
+    store.apply(&plan.commit(chunked, &model, &chunking))?;
     Ok(SyncReport {
         files_read: plan.indexed,
         passages: store.counts()?.passages,
@@ -243,7 +256,7 @@ pub fn sync_stages(
 }
 
 /// The sentence vectors of each file, by path, in the order of the sentences.
-type SentenceVectors = HashMap<String, Vec<Vec<f32>>>;
+pub(super) type SentenceVectors = HashMap<String, Vec<Vec<f32>>>;
 
 /// The sentence vectors `semantic` cuts each changed file with, by file path. A vector comes
 /// from the cache when it is there; the rest are embedded and cached. They are not written to
@@ -347,7 +360,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    fn commit(&self, passages: Vec<(Entry, String)>, model: &str, chunking: &str) -> Commit {
+    fn commit(&self, chunked: Chunked, model: &str, chunking: &str) -> Commit {
         let drop_files = self
             .removed
             .iter()
@@ -362,7 +375,8 @@ impl Plan {
             .collect();
         Commit {
             drop_files,
-            passages,
+            passages: chunked.passages,
+            parents: chunked.parents,
             files,
             model: model.to_owned(),
             chunking: chunking.to_owned(),
@@ -509,36 +523,6 @@ fn record_for(item: &Item, sha256: String, skipped: Option<String>) -> FileRecor
     }
 }
 
-/// Splits every changed file into passages, each with the hash of its text. `sentence_vectors`
-/// holds the vectors `semantic` cuts a file with, by its path; other strategies ignore them.
-pub(crate) fn chunk_changed(
-    changed: &[(FileRecord, Option<Content>)],
-    chunker: &dyn Chunker,
-    cut: &Cut,
-    sentence_vectors: &SentenceVectors,
-) -> Result<Vec<(Entry, String)>> {
-    let mut passages = Vec::new();
-    for (record, content) in changed {
-        let Some(content) = content else { continue };
-        let file_cut = Cut {
-            limits: cut.limits,
-            strategy: cut.strategy,
-            threshold: cut.threshold,
-            measure: cut.measure,
-            sentence_vectors: sentence_vectors.get(&record.path).map(Vec::as_slice),
-        };
-        for part in chunker.chunk(content, &file_cut)? {
-            let hash = index::sha256_hex(part.text.as_bytes());
-            let entry = Entry {
-                file: record.path.clone(),
-                passage: part,
-            };
-            passages.push((entry, hash));
-        }
-    }
-    Ok(passages)
-}
-
 /// What embedding a sync's passages took: vectors computed, and cache entries found damaged.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Embeds {
@@ -558,7 +542,8 @@ fn embed_missing(
     model: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Embeds> {
-    let wanted = unique_texts(passages, &store.cached_hashes(model)?);
+    let embedded: Vec<String> = passages.iter().map(|(e, _)| e.embedded_text()).collect();
+    let wanted = unique_texts(passages, &embedded, &store.cached_hashes(model)?);
     let dimensions = embedder.dimensions();
     let (found, missing, damaged) = split_cached(cache, &wanted, provider, model, dimensions)?;
     let items: Vec<(&str, &[f32])> = found
@@ -576,13 +561,15 @@ fn embed_missing(
 /// The distinct passage texts not yet in the index for `model`, as (hash, text).
 fn unique_texts<'a>(
     passages: &'a [(Entry, String)],
+    embedded: &'a [String],
     cached: &HashSet<String>,
 ) -> Vec<(&'a str, &'a str)> {
     let mut queued = HashSet::new();
     passages
         .iter()
-        .filter(|(_, hash)| !cached.contains(hash) && queued.insert(hash.as_str()))
-        .map(|(entry, hash)| (hash.as_str(), entry.passage.text.as_str()))
+        .zip(embedded)
+        .filter(|((_, hash), _)| !cached.contains(hash) && queued.insert(hash.as_str()))
+        .map(|((_, hash), text)| (hash.as_str(), text.as_str()))
         .collect()
 }
 

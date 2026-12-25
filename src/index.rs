@@ -21,9 +21,9 @@ use crate::vectors;
 pub const INDEX_FILE: &str = "index.db";
 
 /// Layout version of the index this build writes. Version 3 adds the page columns of PDF
-/// passages. An older index is upgraded in place (see [`upgrade`]); a newer one is
-/// left untouched.
-pub const SCHEMA_VERSION: u32 = 3;
+/// passages; version 4 adds the context column, the passage-to-parent link and the parents
+/// table. An older index is upgraded in place (see [`upgrade`]); a newer one is left untouched.
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// What `open` says when an older index cannot be upgraded; `sync` then rebuilds it.
 const NOT_UPGRADED: &str = "the index format is older and could not be upgraded; run basalt-rag sync to rebuild it from the folder";
@@ -40,7 +40,19 @@ const SCHEMA: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
     text_hash UNINDEXED,
     page_start UNINDEXED,
     page_end UNINDEXED,
+    context,
+    parent_id UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS parents (
+    id INTEGER PRIMARY KEY,
+    file TEXT NOT NULL,
+    heading_path TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    page_start INTEGER,
+    page_end INTEGER
 );
 CREATE TABLE IF NOT EXISTS files (
     path TEXT PRIMARY KEY,
@@ -221,9 +233,10 @@ impl Index {
         tx.execute("DELETE FROM passage_vectors", [])?;
         tx.execute("DELETE FROM passages", [])?;
         tx.execute("DELETE FROM files", [])?;
+        tx.execute("DELETE FROM parents", [])?;
         for (entry, vector) in entries.iter().zip(vectors) {
             let hash = sha256_hex(entry.passage.text.as_bytes());
-            insert_passage(&tx, entry, &hash)?;
+            insert_passage(&tx, entry, &hash, None)?;
             let bytes = vectors::encode(vector);
             tx.execute(
                 "INSERT INTO passage_vectors (rowid, embedding) VALUES (?1, ?2)",
@@ -244,8 +257,9 @@ impl Index {
         for file in &commit.drop_files {
             drop_file(&tx, file)?;
         }
-        for (entry, hash) in &commit.passages {
-            insert_with_vector(&tx, entry, hash, &commit.model)?;
+        let parent_of = insert_parents(&tx, &commit.parents, commit.passages.len())?;
+        for ((entry, hash), parent) in commit.passages.iter().zip(parent_of) {
+            insert_with_vector(&tx, entry, hash, &commit.model, parent)?;
         }
         for record in &commit.files {
             upsert_file(&tx, record)?;
@@ -295,6 +309,31 @@ impl Index {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// The parents with these rowids, in the order given.
+    pub fn parents(&self, ids: &[i64]) -> Result<Vec<Found>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, file, heading_path, start_line, end_line, text, page_start, page_end
+             FROM parents WHERE id = ?1",
+        )?;
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            found.push(stmt.query_row(params![id], found_row)?);
+        }
+        Ok(found)
+    }
+
+    /// The parent of each passage with these rowids, in the order given.
+    pub fn parent_ids(&self, ids: &[i64]) -> Result<Vec<Option<i64>>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT parent_id FROM passages WHERE rowid = ?1")?;
+        let mut parents = Vec::with_capacity(ids.len());
+        for id in ids {
+            parents.push(stmt.query_row(params![id], |row| row.get(0))?);
+        }
+        Ok(parents)
     }
 
     /// Number of passages stored.
@@ -388,6 +427,14 @@ impl Store for Index {
 
     fn passages(&self, ids: &[i64]) -> Result<Vec<Found>> {
         Index::passages(self, ids)
+    }
+
+    fn parents(&self, ids: &[i64]) -> Result<Vec<Found>> {
+        Index::parents(self, ids)
+    }
+
+    fn parent_ids(&self, ids: &[i64]) -> Result<Vec<Option<i64>>> {
+        Index::parent_ids(self, ids)
     }
 
     fn cached_hashes(&self, model: &str) -> Result<HashSet<String>> {
@@ -501,6 +548,7 @@ fn store_vector(tx: &Transaction<'_>, hash: &str, model: &str, bytes: &[u8]) -> 
 
 /// Removes a file's passages, their vectors and its record.
 fn drop_file(tx: &Transaction<'_>, file: &str) -> Result<()> {
+    tx.execute("DELETE FROM parents WHERE file = ?1", params![file])?;
     let ids: Vec<i64> = {
         let mut stmt = tx.prepare("SELECT rowid FROM passages WHERE file = ?1")?;
         let ids = stmt
@@ -533,8 +581,14 @@ fn upsert_file(tx: &Transaction<'_>, record: &FileRecord) -> Result<()> {
 }
 
 /// Adds a passage and its vector, which must already be in the cache.
-fn insert_with_vector(tx: &Transaction<'_>, entry: &Entry, hash: &str, model: &str) -> Result<()> {
-    insert_passage(tx, entry, hash)?;
+fn insert_with_vector(
+    tx: &Transaction<'_>,
+    entry: &Entry,
+    hash: &str,
+    model: &str,
+    parent: Option<i64>,
+) -> Result<()> {
+    insert_passage(tx, entry, hash, parent)?;
     let id = tx.last_insert_rowid();
     let bytes: Vec<u8> = tx
         .query_row(
@@ -556,11 +610,17 @@ fn insert_with_vector(tx: &Transaction<'_>, entry: &Entry, hash: &str, model: &s
     Ok(())
 }
 
-fn insert_passage(tx: &Transaction<'_>, entry: &Entry, hash: &str) -> Result<()> {
+fn insert_passage(
+    tx: &Transaction<'_>,
+    entry: &Entry,
+    hash: &str,
+    parent: Option<i64>,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO passages
-         (file, heading_path, start_line, end_line, text, text_hash, page_start, page_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (file, heading_path, start_line, end_line, text, text_hash, page_start, page_end,
+          context, parent_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             entry.file,
             entry.passage.heading_path,
@@ -570,9 +630,44 @@ fn insert_passage(tx: &Transaction<'_>, entry: &Entry, hash: &str) -> Result<()>
             hash,
             entry.passage.page_start.map(to_i64).transpose()?,
             entry.passage.page_end.map(to_i64).transpose()?,
+            entry.context,
+            parent,
         ],
     )?;
     Ok(())
+}
+
+/// Stores the parents and returns, for each of the `count` passages, the rowid of its parent.
+/// A passage in no parent gets `None`.
+fn insert_parents(
+    tx: &Transaction<'_>,
+    parents: &[(Entry, Vec<usize>)],
+    count: usize,
+) -> Result<Vec<Option<i64>>> {
+    let mut parent_of = vec![None; count];
+    for (parent, members) in parents {
+        tx.execute(
+            "INSERT INTO parents
+             (file, heading_path, start_line, end_line, text, page_start, page_end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                parent.file,
+                parent.passage.heading_path,
+                to_i64(parent.passage.start_line)?,
+                to_i64(parent.passage.end_line)?,
+                parent.passage.text,
+                parent.passage.page_start.map(to_i64).transpose()?,
+                parent.passage.page_end.map(to_i64).transpose()?,
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        for &member in members {
+            if let Some(slot) = parent_of.get_mut(member) {
+                *slot = Some(id);
+            }
+        }
+    }
+    Ok(parent_of)
 }
 
 fn found_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
@@ -588,6 +683,7 @@ fn found_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
                 page_end: row_opt_usize(row, 7)?,
                 text: row.get(5)?,
             },
+            context: String::new(),
         },
     })
 }
@@ -620,140 +716,5 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-/// Schema of the cache file: one row per value, keyed by stage and key, with its checksum.
-const CACHE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS entries (
-    stage TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value BLOB NOT NULL,
-    checksum TEXT NOT NULL,
-    PRIMARY KEY (stage, key)
-);";
-
-/// The rows of the cache file. The cache module decides what they mean; this is the only
-/// place that reads and writes them. A cache with no file behind it answers every read with
-/// nothing and refuses every write.
-pub struct CacheRows {
-    conn: Option<Connection>,
-}
-
-impl CacheRows {
-    /// Rows of no file: every read is empty.
-    #[must_use]
-    pub fn none() -> Self {
-        Self { conn: None }
-    }
-
-    /// Opens the cache file at `path`, creating its table when needed.
-    pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.execute_batch(CACHE_SCHEMA)?;
-        Ok(Self { conn: Some(conn) })
-    }
-
-    /// Opens the cache file at `path` for reading only.
-    pub fn open_read_only(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        Ok(Self { conn: Some(conn) })
-    }
-
-    /// The value and checksum stored under `key` in `stage`, if there is a row.
-    pub fn get(&self, stage: &str, key: &str) -> Result<Option<(Vec<u8>, String)>> {
-        let Some(conn) = &self.conn else {
-            return Ok(None);
-        };
-        let row = conn
-            .query_row(
-                "SELECT value, checksum FROM entries WHERE stage = ?1 AND key = ?2",
-                params![stage, key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(row)
-    }
-
-    /// Writes rows of one stage in a single transaction; `(key, value, checksum)` per row.
-    /// A row with the same key is replaced.
-    pub fn put_rows(&mut self, stage: &str, rows: &[(String, Vec<u8>, String)]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let conn = self.writable()?;
-        let tx = conn.transaction()?;
-        for (key, value, checksum) in rows {
-            tx.execute(
-                "INSERT OR REPLACE INTO entries (stage, key, value, checksum)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![stage, key, value, checksum],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Rows and bytes per stage, as `(stage, rows, bytes)`, for the stages that have any.
-    pub fn sizes(&self) -> Result<Vec<(String, usize, u64)>> {
-        let Some(conn) = &self.conn else {
-            return Ok(Vec::new());
-        };
-        let mut stmt = conn.prepare(
-            "SELECT stage, COUNT(*), COALESCE(SUM(LENGTH(value)), 0)
-             FROM entries GROUP BY stage ORDER BY stage",
-        )?;
-        let rows = stmt
-            .query_map([], |row| {
-                let entries: i64 = row.get(1)?;
-                let bytes: i64 = row.get(2)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    usize::try_from(entries).unwrap_or(0),
-                    u64::try_from(bytes).unwrap_or(0),
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// Every row as `(stage, key, bytes)`.
-    pub fn all_rows(&self) -> Result<Vec<(String, String, u64)>> {
-        let Some(conn) = &self.conn else {
-            return Ok(Vec::new());
-        };
-        let mut stmt = conn.prepare("SELECT stage, key, LENGTH(value) FROM entries")?;
-        let rows = stmt
-            .query_map([], |row| {
-                let bytes: i64 = row.get(2)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    u64::try_from(bytes).unwrap_or(0),
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// Deletes the rows `(stage, key)` in a single transaction.
-    pub fn delete_rows(&mut self, rows: &[(String, String)]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let conn = self.writable()?;
-        let tx = conn.transaction()?;
-        for (stage, key) in rows {
-            tx.execute(
-                "DELETE FROM entries WHERE stage = ?1 AND key = ?2",
-                params![stage, key],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn writable(&mut self) -> Result<&mut Connection> {
-        self.conn
-            .as_mut()
-            .ok_or_else(|| Error::Internal("the cache is not open for writing".to_owned()))
-    }
-}
+mod cache_rows;
+pub use cache_rows::CacheRows;

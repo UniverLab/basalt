@@ -105,9 +105,14 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
         });
     }
     let cut = cut_for(&config.chunk, &Chars)?;
-    let passages = sync::chunk_changed(&plan.changed, stages.chunker, &cut, &HashMap::new())?;
+    let chunked = sync::chunk_changed(&plan.changed, stages.chunker, &cut, &HashMap::new())?;
     let parsed = plan.changed.iter().filter(|(_, c)| c.is_some()).count();
-    let texts = distinct_texts(&passages);
+    let embedded: Vec<String> = chunked
+        .passages
+        .iter()
+        .map(|(entry, _)| entry.embedded_text())
+        .collect();
+    let texts = distinct_texts(&chunked.passages, &embedded);
     let mut new_texts = Vec::new();
     let mut passages_reused = 0;
     for (hash, text) in texts {
@@ -129,12 +134,16 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
 }
 
 /// The distinct passage texts, as (hash, text), in the order they first occur.
-fn distinct_texts(passages: &[(crate::contract::Entry, String)]) -> Vec<(&str, &str)> {
+fn distinct_texts<'a>(
+    passages: &'a [(crate::contract::Entry, String)],
+    embedded: &'a [String],
+) -> Vec<(&'a str, &'a str)> {
     let mut seen = HashSet::new();
     passages
         .iter()
-        .filter(|(_, hash)| seen.insert(hash.as_str()))
-        .map(|(entry, hash)| (hash.as_str(), entry.passage.text.as_str()))
+        .zip(embedded)
+        .filter(|((_, hash), _)| seen.insert(hash.as_str()))
+        .map(|((_, hash), text)| (hash.as_str(), text.as_str()))
         .collect()
 }
 

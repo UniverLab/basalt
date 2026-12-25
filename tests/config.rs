@@ -318,3 +318,50 @@ fn semantic_threshold_is_read_with_semantic() {
     assert_eq!(loaded.chunk.unit, "tokens");
     assert_eq!(loaded.chunk.semantic_threshold, Some(0.7));
 }
+
+#[test]
+fn parent_max_without_parent_is_refused_by_name() {
+    let message = load_error("[chunk]\nparent_max = 6400\n");
+    assert!(message.contains("parent_max"), "{message}");
+    assert!(message.contains("parent = true"), "{message}");
+}
+
+#[test]
+fn parent_max_not_above_max_passage_names_both_keys() {
+    let message =
+        load_error("[chunk]\nparent = true\nmax_passage_chars = 1000\nparent_max = 1000\n");
+    assert!(message.contains("parent_max"), "{message}");
+    assert!(message.contains("max_passage_chars"), "{message}");
+}
+
+#[test]
+fn parent_settings_are_read_and_default_to_four_times_max() {
+    let dir = write_config("[chunk]\nparent = true\n");
+    let loaded = config::load(dir.path()).expect("valid");
+    assert!(loaded.chunk.parent);
+    assert_eq!(loaded.chunk.parent_limit(), 6400);
+}
+
+#[test]
+fn unknown_context_value_is_refused() {
+    let message = load_error("[chunk]\ncontext = \"summary\"\n");
+    assert!(message.contains("context"), "{message}");
+}
+
+#[test]
+fn default_chunking_text_is_unchanged_by_the_new_settings() {
+    let defaults = Config::default();
+    assert_eq!(
+        config::chunking_text(&defaults.chunk),
+        "max_passage_chars=1600;overlap_chars=200"
+    );
+}
+
+#[test]
+fn parent_and_context_are_part_of_the_chunking_text() {
+    let dir = write_config("[chunk]\nparent = true\ncontext = \"headings\"\n");
+    let loaded = config::load(dir.path()).expect("valid");
+    let text = config::chunking_text(&loaded.chunk);
+    assert!(text.contains(";parent=true"), "{text}");
+    assert!(text.contains(";context=headings"), "{text}");
+}
