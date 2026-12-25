@@ -133,7 +133,7 @@ check_architecture() {
   need ael "npm install -g @0xff-ai/ael@${AEL_VERSION}" || return 1
   local rc=0
   ael check --strict || rc=1
-  only_in '\brusqlite\b' src/index.rs src/vectors.rs src/error.rs || rc=1
+  only_in '\brusqlite\b' src/index.rs src/vectors.rs || rc=1
   only_in '\breqwest\b' src/embed/fetch.rs || rc=1
   return "$rc"
 }

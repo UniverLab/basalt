@@ -45,7 +45,7 @@ ael.Component("text") {
 ael.Component("store") {
     parent = ref.component("basalt")
     title = "Index and vectors"
-    statement = "Reads and writes the SQLite index and the sqlite-vec vector table. The only library modules besides errors that use rusqlite."
+    statement = "Reads and writes the SQLite index and the sqlite-vec vector table. The only library modules that use rusqlite."
 }
 
 ael.Component("model") {
@@ -54,10 +54,72 @@ ael.Component("model") {
     statement = "Downloads the embedding model and runs it. The only library module that uses reqwest."
 }
 
+ael.Component("contract") {
+    parent = ref.component("basalt")
+    title = "Pipeline contracts"
+    statement = "The traits between the stages (Source, Parser, Chunker, Store and Retriever) and the types they pass. Stages use these traits only, never another stage's implementation."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "A contract never names the implementation behind it; the shared types live with the contract."
+        }
+        ael.Forbid(ref.component("retrieve")) {
+            reason = "A contract never names the implementation behind it."
+        }
+        ael.Forbid(ref.component("parser")) {
+            reason = "A contract never names the implementation behind it."
+        }
+        ael.Forbid(ref.component("source")) {
+            reason = "A contract never names the implementation behind it."
+        }
+    ]
+}
+
+ael.Component("retrieve") {
+    parent = ref.component("basalt")
+    title = "Hybrid retrieval"
+    statement = "Runs the word and meaning searches a mode needs and fuses their ranked lists. Reaches the index only through the Store contract."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "Retrieval depends on the Store contract, never on the SQLite index."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "Retrieval receives the query vector from its caller; it never runs the model."
+        }
+    ]
+}
+
+ael.Component("parser") {
+    parent = ref.component("basalt")
+    title = "Parsing"
+    statement = "Turns the bytes of one file into Markdown or plain text, or into PDF pages through the child process. Stages use the Parser contract only; it never names the index or the model."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "Parsing turns file bytes into text; the index is not its concern."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "Parsing does not embed; the embedding model is a later stage."
+        }
+    ]
+}
+
+ael.Component("source") {
+    parent = ref.component("basalt")
+    title = "Local folder"
+    statement = "Lists and reads the files of a folder. The first implementation of the Source contract."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "Listing files does not depend on where the index lives."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "Listing files does not embed."
+        }
+    ]
+}
+
 ael.Component("errors") {
     parent = ref.component("basalt")
     title = "Error type"
-    statement = "The one error type the library returns. It wraps database errors, so it is the only module besides store that names rusqlite."
+    statement = "The one error type the library returns. It carries database errors as text and never names rusqlite."
 }
 
 impl.Bind(ref.component("cli")) {
@@ -78,6 +140,22 @@ impl.Bind(ref.component("store")) {
 
 impl.Bind(ref.component("model")) {
     owns = [impl.glob("src/embed/**")]
+}
+
+impl.Bind(ref.component("contract")) {
+    owns = [impl.glob("src/contract*")]
+}
+
+impl.Bind(ref.component("retrieve")) {
+    owns = [impl.glob("src/retrieve*")]
+}
+
+impl.Bind(ref.component("parser")) {
+    owns = [impl.glob("src/parse.rs")]
+}
+
+impl.Bind(ref.component("source")) {
+    owns = [impl.glob("src/scan*")]
 }
 
 impl.Bind(ref.component("errors")) {
