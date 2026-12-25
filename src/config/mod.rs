@@ -23,6 +23,11 @@ pub const SOURCE_TYPES: &[&str] = &["local"];
 pub const STORE_TYPES: &[&str] = &["sqlite"];
 pub const PROVIDERS: &[&str] = &["onnx"];
 pub const MODES: &[&str] = &["words", "meaning", "hybrid"];
+/// Values `[chunk] strategy` and `[chunk] unit` accept.
+pub const STRATEGIES: &[&str] = &["markdown", "recursive", "fixed", "semantic"];
+pub const UNITS: &[&str] = &["chars", "tokens"];
+/// Default cut point of `semantic`: the percentile of distances above which a cut is made.
+pub const SEMANTIC_THRESHOLD: f64 = 0.9;
 
 /// Commented file written by `init`. Every key shows its default.
 pub const TEMPLATE: &str = "\
@@ -38,6 +43,9 @@ pub const TEMPLATE: &str = "\
 [chunk]
 # max_passage_chars = 1600         # longest passage, in characters, before a long section is split
 # overlap_chars = 200              # characters repeated at the start of the next passage
+# strategy = \"markdown\"           # markdown, recursive, fixed or semantic
+# unit = \"chars\"                  # chars or tokens (tokens of the embedding model)
+# semantic_threshold = 0.9         # with strategy = semantic only: where it cuts, from 0 to 1
 
 [embed]
 # provider = \"onnx\"               # how the meaning vectors are made; only onnx for now
@@ -87,10 +95,17 @@ pub struct Source {
 pub struct Parse {}
 
 /// `[chunk]`: how the folder is split into passages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Chunk {
     pub max_passage_chars: usize,
     pub overlap_chars: usize,
+    /// markdown, recursive, fixed or semantic.
+    pub strategy: String,
+    /// chars or tokens.
+    pub unit: String,
+    /// With `semantic` only: the percentile of distances at or above which a cut is made. `None`
+    /// otherwise, so the printed settings do not carry a key the reader would refuse.
+    pub semantic_threshold: Option<f64>,
 }
 
 /// `[embed]`: the model that makes the meaning vectors.
@@ -137,6 +152,9 @@ impl Default for Config {
             chunk: Chunk {
                 max_passage_chars: 1600,
                 overlap_chars: 200,
+                strategy: "markdown".to_owned(),
+                unit: "chars".to_owned(),
+                semantic_threshold: None,
             },
             embed: Embed {
                 provider: "onnx".to_owned(),
@@ -160,10 +178,25 @@ impl Default for Config {
 /// split the folder again, so `status` compares this text with the index.
 #[must_use]
 pub fn chunking_text(chunk: &Chunk) -> String {
-    format!(
+    let mut text = format!(
         "max_passage_chars={};overlap_chars={}",
         chunk.max_passage_chars, chunk.overlap_chars
-    )
+    );
+    // Only the settings that differ from the defaults are written, so an index split with the
+    // defaults keeps the text it had before these settings existed.
+    if chunk.strategy != "markdown" {
+        text.push_str(&format!(";strategy={}", chunk.strategy));
+    }
+    if chunk.unit != "chars" {
+        text.push_str(&format!(";unit={}", chunk.unit));
+    }
+    if let Some(threshold) = chunk
+        .semantic_threshold
+        .filter(|t| *t != SEMANTIC_THRESHOLD)
+    {
+        text.push_str(&format!(";semantic_threshold={threshold}"));
+    }
+    text
 }
 
 /// Nearest ancestor of `start` (itself included) that holds a `basalt.toml`.

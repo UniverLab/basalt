@@ -4,11 +4,22 @@
 //! packed into passages. A passage never spans two sections, a fenced code block
 //! or table is never cut unless it alone is over the limit, and the next passage
 //! opens with the trailing paragraphs of the previous one. The decision on where
-//! passages start and end is taken by [`crate::plan`].
+//! passages start and end is taken by [`crate::plan`]. Sizes are counted by the
+//! [`Measure`] of the [`Cut`]: characters, or tokens of the embedding model.
 
-use crate::contract::{Chunker, Content};
+use crate::config;
+use crate::contract::{Chunker, Content, Cut, Measure, Strategy};
 use crate::error::{Error, Result};
 use crate::plan::{plan, Limits, PlanError, Span};
+
+mod fixed;
+#[cfg(kani)]
+mod fixed_proofs;
+mod pages;
+mod semantic;
+
+pub use pages::chunk_pages;
+pub use semantic::sentence_texts;
 
 /// One passage of a document, with where it sits in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,111 +36,66 @@ pub struct Passage {
     pub text: String,
 }
 
+/// Counts characters: the unit of `[chunk] unit = "chars"`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Chars;
+
+impl Measure for Chars {
+    fn size(&self, text: &str) -> Result<usize> {
+        Ok(text.chars().count())
+    }
+}
+
+/// Builds the [`Cut`] that `[chunk]` describes, measuring with `measure`.
+pub fn cut_for<'a>(chunk: &config::Chunk, measure: &'a dyn Measure) -> Result<Cut<'a>> {
+    let strategy: Strategy = chunk.strategy.parse().map_err(Error::Internal)?;
+    Ok(Cut {
+        limits: Limits {
+            max_chars: chunk.max_passage_chars,
+            overlap_chars: chunk.overlap_chars,
+        },
+        strategy,
+        threshold: chunk
+            .semantic_threshold
+            .unwrap_or(config::SEMANTIC_THRESHOLD),
+        measure,
+        sentence_vectors: None,
+    })
+}
+
 /// The first [`Chunker`]: Markdown by heading and block, plain text by paragraph, and PDFs by
 /// page-aware paragraph.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Splitter;
 
 impl Chunker for Splitter {
-    fn chunk(&self, content: &Content, limits: &Limits) -> Result<Vec<Passage>> {
+    fn chunk(&self, content: &Content, cut: &Cut) -> Result<Vec<Passage>> {
         match content {
-            Content::Text {
-                markdown: true,
-                text,
-            } => chunk_markdown(text, limits),
-            Content::Text {
-                markdown: false,
-                text,
-            } => chunk_text(text, limits),
-            Content::Pages(paragraphs) => chunk_pages(paragraphs, limits),
+            Content::Text { markdown, text } => chunk_document(text, *markdown, cut),
+            // PDFs are cut by page-aware paragraph whatever the strategy.
+            Content::Pages(paragraphs) => chunk_pages(paragraphs, cut),
         }
     }
 }
 
 /// Splits Markdown into passages by heading, then by paragraph.
-pub fn chunk_markdown(content: &str, limits: &Limits) -> Result<Vec<Passage>> {
-    chunk_sections(sections(parse_blocks(content, true)?), *limits)
+pub fn chunk_markdown(content: &str, cut: &Cut) -> Result<Vec<Passage>> {
+    chunk_document(content, true, cut)
 }
 
 /// Splits plain text into passages by paragraph (blank lines separate paragraphs).
-pub fn chunk_text(content: &str, limits: &Limits) -> Result<Vec<Passage>> {
-    chunk_sections(sections(parse_blocks(content, false)?), *limits)
+pub fn chunk_text(content: &str, cut: &Cut) -> Result<Vec<Passage>> {
+    chunk_document(content, false, cut)
 }
 
-/// Packs the paragraphs of a PDF, each with the page it starts on, into passages no longer
-/// than the limit. A passage that does not fit opens with the trailing paragraphs of the
-/// previous one, up to the overlap. A paragraph over the limit is cut by characters.
-pub fn chunk_pages(paragraphs: &[(usize, String)], limits: &Limits) -> Result<Vec<Passage>> {
-    let mut passages = Vec::new();
-    let mut run: Vec<&(usize, String)> = Vec::new();
-    for paragraph in paragraphs {
-        let len = paragraph.1.chars().count();
-        if len > limits.max_chars {
-            flush_pages(&mut run, &mut passages);
-            for piece in split_chars(&paragraph.1, limits.max_chars)? {
-                passages.push(page_passage(&[(paragraph.0, piece.as_str())]));
-            }
-            continue;
+/// Cuts a Markdown or plain text document with the strategy of `cut`.
+pub fn chunk_document(text: &str, markdown: bool, cut: &Cut) -> Result<Vec<Passage>> {
+    match cut.strategy {
+        Strategy::Fixed => fixed::chunk(text, markdown, cut),
+        Strategy::Semantic => semantic::chunk(text, markdown, cut),
+        Strategy::Markdown | Strategy::Recursive => {
+            chunk_sections(sections(parse_blocks(text, markdown)?), cut)
         }
-        if !run.is_empty() && size_of(&run) + len > limits.max_chars {
-            passages.push(page_passage(&texts(&run)));
-            run = overlap_tail(&run, limits.overlap_chars);
-            if size_of(&run) + len > limits.max_chars {
-                run.clear();
-            }
-        }
-        run.push(paragraph);
-    }
-    flush_pages(&mut run, &mut passages);
-    Ok(passages)
-}
-
-fn flush_pages(run: &mut Vec<&(usize, String)>, passages: &mut Vec<Passage>) {
-    if !run.is_empty() {
-        passages.push(page_passage(&texts(run)));
-        run.clear();
-    }
-}
-
-/// Characters a run takes, each paragraph counted with its separator.
-fn size_of(run: &[&(usize, String)]) -> usize {
-    run.iter().map(|(_, text)| text.chars().count() + 2).sum()
-}
-
-/// The trailing paragraphs of a run that fit in the overlap.
-fn overlap_tail<'a>(run: &[&'a (usize, String)], overlap: usize) -> Vec<&'a (usize, String)> {
-    let mut tail = Vec::new();
-    let mut used = 0;
-    for paragraph in run.iter().rev() {
-        used += paragraph.1.chars().count() + 2;
-        if used > overlap {
-            break;
-        }
-        tail.push(*paragraph);
-    }
-    tail.reverse();
-    tail
-}
-
-/// The page and text of each paragraph of a run, as [`page_passage`] takes them.
-fn texts<'a>(run: &[&'a (usize, String)]) -> Vec<(usize, &'a str)> {
-    run.iter().map(|item| (item.0, item.1.as_str())).collect()
-}
-
-/// A PDF passage from paragraphs (page, text), with the pages it spans.
-fn page_passage(run: &[(usize, &str)]) -> Passage {
-    let pages: Vec<usize> = run.iter().map(|(page, _)| *page).collect();
-    Passage {
-        heading_path: String::new(),
-        start_line: 0,
-        end_line: 0,
-        page_start: pages.first().copied(),
-        page_end: pages.last().copied(),
-        text: run
-            .iter()
-            .map(|(_, text)| *text)
-            .collect::<Vec<_>>()
-            .join("\n\n"),
     }
 }
 
@@ -139,6 +105,8 @@ enum Kind {
     Paragraph,
     Fence,
     Table,
+    /// A run of sentences cut by `semantic`: a cut opens it, so it never repeats as overlap.
+    Run,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +120,8 @@ struct Block {
     start: usize,
     end: usize,
     text: String,
+    /// Size of `text` in the unit of the cut; set before the block is packed.
+    size: usize,
 }
 
 impl Block {
@@ -170,6 +140,7 @@ impl Block {
             start: first + 1,
             end: first + lines.len(),
             text: lines.join("\n"),
+            size: 0,
         })
     }
 
@@ -181,11 +152,8 @@ impl Block {
             start: line,
             end: line,
             text: text.to_owned(),
+            size: 0,
         }
-    }
-
-    fn len(&self) -> usize {
-        self.text.chars().count()
     }
 
     fn repeatable(&self) -> bool {
@@ -320,30 +288,32 @@ fn heading_path(stack: &[(usize, String)]) -> String {
         .join(" > ")
 }
 
-fn chunk_sections(sections: Vec<Section>, limits: Limits) -> Result<Vec<Passage>> {
+fn chunk_sections(sections: Vec<Section>, cut: &Cut) -> Result<Vec<Passage>> {
     let mut passages = Vec::new();
     for section in sections {
-        passages.extend(pack(section.blocks, &section.path, limits)?);
+        passages.extend(pack(section.blocks, &section.path, cut)?);
     }
     Ok(passages)
 }
 
 /// Groups the blocks of one section into passages no longer than the limit. A block over
 /// the limit is cut on its own and ends the run of blocks before it.
-fn pack(blocks: Vec<Block>, path: &str, limits: Limits) -> Result<Vec<Passage>> {
+fn pack(blocks: Vec<Block>, path: &str, cut: &Cut) -> Result<Vec<Passage>> {
+    let max = cut.limits.max_chars;
     let mut passages = Vec::new();
     let mut run: Vec<Block> = Vec::new();
-    for block in blocks {
-        if block.len() > limits.max_chars {
-            flush_run(&mut run, path, limits, &mut passages)?;
-            for piece in cut(&block, limits.max_chars)? {
+    for mut block in blocks {
+        block.size = cut.measure.size(&block.text)?;
+        if block.size > max {
+            flush_run(&mut run, path, cut, &mut passages)?;
+            for piece in cut_block(&block, cut)? {
                 passages.push(passage(std::slice::from_ref(&piece), path)?);
             }
         } else {
             run.push(block);
         }
     }
-    flush_run(&mut run, path, limits, &mut passages)?;
+    flush_run(&mut run, path, cut, &mut passages)?;
     Ok(passages)
 }
 
@@ -351,18 +321,28 @@ fn pack(blocks: Vec<Block>, path: &str, limits: Limits) -> Result<Vec<Passage>> 
 fn flush_run(
     run: &mut Vec<Block>,
     path: &str,
-    limits: Limits,
+    cut: &Cut,
     passages: &mut Vec<Passage>,
 ) -> Result<()> {
-    let lens: Vec<usize> = run.iter().map(Block::len).collect();
+    let lens: Vec<usize> = run.iter().map(|block| block.size).collect();
     let repeatable: Vec<bool> = run.iter().map(Block::repeatable).collect();
     let mut spans = vec![Span::default(); run.len()];
-    let count = plan(&lens, &repeatable, limits, &mut spans).map_err(plan_failure)?;
+    let count = plan(&lens, &repeatable, cut.limits, &mut spans).map_err(plan_failure)?;
     for span in spans.iter().take(count) {
         let group = run
             .get(span.repeat_start..span.end)
             .ok_or_else(|| Error::Internal("a passage span lies outside its run".to_owned()))?;
-        passages.push(passage(group, path)?);
+        let joined = passage(group, path)?;
+        // The plan counts a flat separator between blocks; a token count is not additive,
+        // so the joined text is measured again. When it is over the limit the blocks are
+        // emitted one by one: each fits on its own, so no passage exceeds the limit.
+        if group.len() > 1 && cut.measure.size(&joined.text)? > cut.limits.max_chars {
+            for block in group {
+                passages.push(passage(std::slice::from_ref(block), path)?);
+            }
+        } else {
+            passages.push(joined);
+        }
     }
     run.clear();
     Ok(())
@@ -391,19 +371,30 @@ fn passage(group: &[Block], path: &str) -> Result<Passage> {
     })
 }
 
-/// Splits one block that is over the limit into pieces, by line, then by character.
-fn cut(block: &Block, max: usize) -> Result<Vec<Block>> {
+/// Cuts one block that is over the limit: by line and then by unit for `markdown`, and by
+/// the finer units of [`recursive_pieces`] for `recursive`.
+fn cut_block(block: &Block, cut: &Cut) -> Result<Vec<Block>> {
+    match cut.strategy {
+        Strategy::Markdown => cut_lines(block, cut),
+        Strategy::Recursive | Strategy::Fixed | Strategy::Semantic => cut_recursive(block, cut),
+    }
+}
+
+/// Splits one block that is over the limit into pieces, by line, then by unit.
+fn cut_lines(block: &Block, cut: &Cut) -> Result<Vec<Block>> {
+    let max = cut.limits.max_chars;
     let mut pieces = Vec::new();
     let mut piece: Option<Block> = None;
     for (offset, line) in block.text.lines().enumerate() {
         let line_no = block.start + offset;
-        for part in split_chars(line, max)? {
-            let len = part.chars().count();
-            if let Some(open) = piece.as_mut().filter(|p| p.len() + 1 + len <= max) {
-                open.text.push('\n');
-                open.text.push_str(&part);
-                open.end = line_no;
-                continue;
+        for part in split_fit(line, cut)? {
+            if let Some(open) = piece.as_mut() {
+                let joined = format!("{}\n{part}", open.text);
+                if cut.measure.size(&joined)? <= max {
+                    open.text = joined;
+                    open.end = line_no;
+                    continue;
+                }
             }
             if let Some(done) = piece.replace(Block::single(block.kind, line_no, &part)) {
                 pieces.push(done);
@@ -414,30 +405,207 @@ fn cut(block: &Block, max: usize) -> Result<Vec<Block>> {
     Ok(pieces)
 }
 
-pub(crate) fn split_chars(line: &str, max: usize) -> Result<Vec<String>> {
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() <= max {
-        return Ok(vec![line.to_owned()]);
-    }
-    if max == 0 {
+/// Splits `text` into pieces no longer than the limit, each the longest prefix that fits and
+/// at least one character long. Concatenating the pieces gives back `text`.
+pub(crate) fn split_fit(text: &str, cut: &Cut) -> Result<Vec<String>> {
+    if cut.limits.max_chars == 0 {
         return Err(Error::Internal(
-            "a passage limit of zero characters cannot hold any text".to_owned(),
+            "a passage limit of zero cannot hold any text".to_owned(),
         ));
     }
-    Ok(chars
-        .chunks(max)
-        .map(|part| part.iter().collect())
+    if text.is_empty() {
+        return Ok(vec![String::new()]);
+    }
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = longest_prefix(rest, cut)?;
+        let (head, tail) = rest.split_at(end);
+        pieces.push(head.to_owned());
+        rest = tail;
+    }
+    Ok(pieces)
+}
+
+/// Byte length of the longest prefix of `text` that measures within the limit (at least one
+/// character). Found by binary search, so it takes a logarithmic number of measurements.
+fn longest_prefix(text: &str, cut: &Cut) -> Result<usize> {
+    let ends: Vec<usize> = text
+        .char_indices()
+        .skip(1)
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let fits = |end: usize| -> Result<bool> {
+        Ok(cut.measure.size(text.get(..end).unwrap_or(text))? <= cut.limits.max_chars)
+    };
+    let mut lo = 0;
+    let mut hi = ends.len();
+    // Answer: the number of characters, `lo + 1`, with `lo` in `0..ends.len()`.
+    if !fits(ends.first().copied().unwrap_or(text.len()))? {
+        return Ok(text.chars().next().map_or(0, char::len_utf8));
+    }
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if fits(ends.get(mid).copied().unwrap_or(text.len()))? {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(ends.get(lo).copied().unwrap_or(text.len()))
+}
+
+/// Cuts a block by the finer units: paragraphs, sentences, words, then characters. Each piece
+/// keeps the line where it starts.
+fn cut_recursive(block: &Block, cut: &Cut) -> Result<Vec<Block>> {
+    let mut found = Vec::new();
+    fit_text(&block.text, 0, cut, 0, &mut found)?;
+    Ok(found
+        .into_iter()
+        .map(|(offset, text)| {
+            let start = block.start + block.text.get(..offset).unwrap_or("").matches('\n').count();
+            let end = start + text.matches('\n').count();
+            Block {
+                kind: block.kind,
+                level: 0,
+                title: String::new(),
+                start,
+                end,
+                text,
+                size: 0,
+            }
+        })
         .collect())
+}
+
+/// Appends the pieces of `text` (which starts at byte `base` of the block) that fit, each
+/// trimmed, with the byte offset where it starts. `level` is 0 for paragraphs, 1 for
+/// sentences, 2 for words and 3 for characters.
+fn fit_text(
+    text: &str,
+    base: usize,
+    cut: &Cut,
+    level: usize,
+    out: &mut Vec<(usize, String)>,
+) -> Result<()> {
+    if cut.measure.size(text)? <= cut.limits.max_chars {
+        push_trimmed(out, base, text);
+        return Ok(());
+    }
+    if level >= 3 {
+        let mut offset = base;
+        for piece in split_fit(text, cut)? {
+            push_trimmed(out, offset, &piece);
+            offset += piece.len();
+        }
+        return Ok(());
+    }
+    fit_level(text, base, cut, level, out)
+}
+
+/// Packs the units of one level into pieces that fit. A unit over the limit is handed to the
+/// next finer level.
+fn fit_level(
+    text: &str,
+    base: usize,
+    cut: &Cut,
+    level: usize,
+    out: &mut Vec<(usize, String)>,
+) -> Result<()> {
+    let max = cut.limits.max_chars;
+    let bounds = boundaries(text, level);
+    // Start of the group being packed, and its end.
+    let mut group: Option<(usize, usize)> = None;
+    for pair in bounds.windows(2) {
+        let (Some(&start), Some(&end)) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
+        let unit = text.get(start..end).unwrap_or("");
+        if cut.measure.size(unit)? > max {
+            if let Some((g_start, g_end)) = group.take() {
+                push_trimmed(out, base + g_start, text.get(g_start..g_end).unwrap_or(""));
+            }
+            fit_text(unit, base + start, cut, level + 1, out)?;
+            continue;
+        }
+        group = Some(match group {
+            Some((g_start, _))
+                if cut.measure.size(text.get(g_start..end).unwrap_or(""))? <= max =>
+            {
+                (g_start, end)
+            }
+            Some((g_start, g_end)) => {
+                push_trimmed(out, base + g_start, text.get(g_start..g_end).unwrap_or(""));
+                (start, end)
+            }
+            None => (start, end),
+        });
+    }
+    if let Some((g_start, g_end)) = group {
+        push_trimmed(out, base + g_start, text.get(g_start..g_end).unwrap_or(""));
+    }
+    Ok(())
+}
+
+/// Byte positions where a unit of `level` starts, from 0 to the end of the text.
+fn boundaries(text: &str, level: usize) -> Vec<usize> {
+    let mut out = vec![0];
+    for (index, c) in text.char_indices().skip(1) {
+        let before = text.get(..index).unwrap_or("");
+        let after = text.get(index..).unwrap_or("");
+        let cut_here = match level {
+            0 => before.ends_with("\n\n") && !after.starts_with('\n'),
+            1 => {
+                let ends_sentence = before
+                    .chars()
+                    .next_back()
+                    .is_some_and(|last| matches!(last, '.' | '!' | '?' | '…'));
+                let list_or_row = before.ends_with('\n')
+                    && (after.starts_with('|')
+                        || after.starts_with("- ")
+                        || after.starts_with("* "));
+                (ends_sentence && c.is_whitespace()) || list_or_row
+            }
+            _ => {
+                let prev_space = before.chars().next_back().is_some_and(char::is_whitespace);
+                prev_space && !c.is_whitespace()
+            }
+        };
+        if cut_here {
+            out.push(index);
+        }
+    }
+    out.push(text.len());
+    out
+}
+
+/// Pushes `text` trimmed of surrounding white space, at byte `offset`, unless nothing is left.
+fn push_trimmed(out: &mut Vec<(usize, String)>, offset: usize, text: &str) {
+    let lead = text.len() - text.trim_start().len();
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        out.push((offset + lead, trimmed.to_owned()));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config;
 
-    fn config(max: usize, overlap: usize) -> Limits {
-        Limits {
-            max_chars: max,
-            overlap_chars: overlap,
+    static CHARS: Chars = Chars;
+
+    fn config(max: usize, overlap: usize) -> Cut<'static> {
+        Cut {
+            limits: Limits {
+                max_chars: max,
+                overlap_chars: overlap,
+            },
+            strategy: Strategy::Markdown,
+            threshold: config::SEMANTIC_THRESHOLD,
+            measure: &CHARS,
+            sentence_vectors: None,
         }
     }
 
@@ -709,6 +877,39 @@ mod tests {
         assert_eq!(passages[0].heading_path, "");
         assert_eq!(passages[1].heading_path, "After");
         assert_eq!(passages[1].start_line, 5);
+    }
+
+    /// A measure that charges 100 for every blank line, standing in for a tokenizer whose
+    /// paragraph separator is not two free units: the plan undercounts the join.
+    struct Gap;
+
+    impl Measure for Gap {
+        fn size(&self, text: &str) -> Result<usize> {
+            Ok(text.chars().count() + 100 * text.matches("\n\n").count())
+        }
+    }
+
+    static GAP: Gap = Gap;
+
+    #[test]
+    fn a_joined_passage_over_the_limit_is_split_into_its_blocks() {
+        let paragraphs = (1..=5)
+            .map(|n| format!("Paragraph {n} {}", "x".repeat(90)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut settings = config(300, 0);
+        settings.measure = &GAP;
+        let passages = chunk_text(&paragraphs, &settings).expect("chunks");
+        assert!(passages.len() > 1);
+        assert!(passages
+            .iter()
+            .all(|p| GAP.size(&p.text).is_ok_and(|n| n <= 300)));
+        let joined = passages
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert_eq!(joined, paragraphs);
     }
 
     #[test]

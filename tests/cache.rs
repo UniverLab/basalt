@@ -76,6 +76,10 @@ impl Embedder for Counting {
         self.queries += 1;
         self.inner.embed_query(text)
     }
+
+    fn count_tokens(&self, text: &str) -> Result<usize> {
+        self.inner.count_tokens(text)
+    }
 }
 
 /// A parser that counts how many files it parsed.

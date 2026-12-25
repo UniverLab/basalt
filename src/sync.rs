@@ -11,18 +11,18 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::cache::{self, Cache, Lookup, PARSE, VECTOR};
+use crate::chunk::{self, cut_for, Chars};
 use crate::config;
 use crate::contract::{
-    Chunker, Commit, Content, Entry, FileRecord, Item, Parser, Source, Store, CHUNKING_KEY,
-    MODEL_KEY,
+    Chunker, Commit, Content, Cut, Entry, FileRecord, Item, Measure, Parser, Source, Store,
+    CHUNKING_KEY, MODEL_KEY,
 };
-use crate::embed::Embedder;
+use crate::embed::{Embedder, TokenMeasure};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::init::state_dir;
 use crate::lock::SyncLock;
 use crate::pipeline::{self, PdfRunner};
-use crate::plan::Limits;
 use crate::vectors;
 use crate::Progress;
 
@@ -207,11 +207,21 @@ pub fn sync_stages(
         &mut skipped,
     )?;
     cache.put_all(PARSE, &plan.parse_puts)?;
-    let limits = Limits {
-        max_chars: chunk.max_passage_chars,
-        overlap_chars: chunk.overlap_chars,
+    let (sentence_vectors, sentence_damaged) = if chunk.strategy == "semantic" {
+        sentence_vectors(&plan.changed, cache, embedder, provider, &model)?
+    } else {
+        (HashMap::new(), 0)
     };
-    let passages = chunk_changed(&plan.changed, stages.chunker, &limits)?;
+    let passages = {
+        let token_measure = TokenMeasure(&*embedder);
+        let measure: &dyn Measure = if chunk.unit == "tokens" {
+            &token_measure
+        } else {
+            &Chars
+        };
+        let cut = cut_for(chunk, measure)?;
+        chunk_changed(&plan.changed, stages.chunker, &cut, &sentence_vectors)?
+    };
     let vectors = embed_missing(
         store, embedder, cache, provider, &passages, &model, progress,
     )?;
@@ -224,8 +234,90 @@ pub fn sync_stages(
         removed: plan.removed.len(),
         skipped,
         rebuilt: false,
-        damaged: plan.damaged + vectors.damaged,
+        damaged: plan.damaged + vectors.damaged + sentence_damaged,
     })
+}
+
+/// The sentence vectors of each file, by path, in the order of the sentences.
+type SentenceVectors = HashMap<String, Vec<Vec<f32>>>;
+
+/// The sentence vectors `semantic` cuts each changed file with, by file path. A vector comes
+/// from the cache when it is there; the rest are embedded and cached. They are not written to
+/// the index: they serve the cut only.
+fn sentence_vectors(
+    changed: &[(FileRecord, Option<Content>)],
+    cache: &mut Cache,
+    embedder: &mut dyn Embedder,
+    provider: &str,
+    model: &str,
+) -> Result<(SentenceVectors, usize)> {
+    let mut files: Vec<(&str, Vec<String>)> = Vec::new();
+    for (record, content) in changed {
+        if let Some(Content::Text { markdown, text }) = content {
+            files.push((
+                record.path.as_str(),
+                chunk::sentence_texts(text, *markdown)?,
+            ));
+        }
+    }
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, texts) in &files {
+        for text in texts {
+            let hash = index::sha256_hex(text.as_bytes());
+            if seen.insert(hash.clone()) {
+                wanted.push((hash, text.clone()));
+            }
+        }
+    }
+    let borrowed: Vec<(&str, &str)> = wanted
+        .iter()
+        .map(|(hash, text)| (hash.as_str(), text.as_str()))
+        .collect();
+    let dimensions = embedder.dimensions();
+    let (found, missing, damaged) = split_cached(cache, &borrowed, provider, model, dimensions)?;
+    let mut vectors: HashMap<String, Vec<f32>> = found.into_iter().collect();
+    for batch in missing.chunks(EMBED_BATCH) {
+        let texts: Vec<&str> = batch.iter().map(|(_, text)| *text).collect();
+        let made = embedder.embed_passages(&texts)?;
+        if made.len() != batch.len() {
+            return Err(Error::Internal(format!(
+                "the model returned {} vectors for {} sentences",
+                made.len(),
+                batch.len()
+            )));
+        }
+        let entries: Vec<(String, Vec<u8>)> = batch
+            .iter()
+            .zip(&made)
+            .map(|((hash, _), vector)| {
+                (
+                    cache::vector_key(hash, provider, model, dimensions),
+                    vectors::encode(vector),
+                )
+            })
+            .collect();
+        cache.put_all(VECTOR, &entries)?;
+        for ((hash, _), vector) in batch.iter().zip(made) {
+            vectors.insert((*hash).to_owned(), vector);
+        }
+    }
+    let per_file: SentenceVectors = files
+        .into_iter()
+        .map(|(path, texts)| {
+            let list = texts
+                .iter()
+                .map(|text| {
+                    vectors
+                        .get(&index::sha256_hex(text.as_bytes()))
+                        .cloned()
+                        .ok_or_else(|| Error::Internal("a sentence has no vector".to_owned()))
+                })
+                .collect::<Result<Vec<Vec<f32>>>>()?;
+            Ok((path.to_owned(), list))
+        })
+        .collect::<Result<SentenceVectors>>()?;
+    Ok((per_file, damaged))
 }
 
 /// What a sync found, file by file, before anything is written.
@@ -406,16 +498,25 @@ fn record_for(item: &Item, sha256: String, skipped: Option<String>) -> FileRecor
     }
 }
 
-/// Splits every changed file into passages, each with the hash of its text.
+/// Splits every changed file into passages, each with the hash of its text. `sentence_vectors`
+/// holds the vectors `semantic` cuts a file with, by its path; other strategies ignore them.
 pub(crate) fn chunk_changed(
     changed: &[(FileRecord, Option<Content>)],
     chunker: &dyn Chunker,
-    limits: &Limits,
+    cut: &Cut,
+    sentence_vectors: &SentenceVectors,
 ) -> Result<Vec<(Entry, String)>> {
     let mut passages = Vec::new();
     for (record, content) in changed {
         let Some(content) = content else { continue };
-        for part in chunker.chunk(content, limits)? {
+        let file_cut = Cut {
+            limits: cut.limits,
+            strategy: cut.strategy,
+            threshold: cut.threshold,
+            measure: cut.measure,
+            sentence_vectors: sentence_vectors.get(&record.path).map(Vec::as_slice),
+        };
+        for part in chunker.chunk(content, &file_cut)? {
             let hash = index::sha256_hex(part.text.as_bytes());
             let entry = Entry {
                 file: record.path.clone(),

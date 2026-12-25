@@ -8,7 +8,7 @@ use toml::{Table, Value};
 
 use super::{
     Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, MODES, PROVIDERS, SOURCE_TYPES,
-    STORE_TYPES,
+    STORE_TYPES, STRATEGIES, UNITS,
 };
 use crate::error::{Error, Result};
 use crate::registry;
@@ -201,7 +201,13 @@ fn chunk(path: &Path, table: &Table) -> Result<Chunk> {
         path,
         "[chunk]",
         table,
-        &["max_passage_chars", "overlap_chars"],
+        &[
+            "max_passage_chars",
+            "overlap_chars",
+            "strategy",
+            "unit",
+            "semantic_threshold",
+        ],
     )?;
     let defaults = Config::default().chunk;
     let max =
@@ -213,9 +219,28 @@ fn chunk(path: &Path, table: &Table) -> Result<Chunk> {
             "[chunk] max_passage_chars must be above 0 and overlap_chars must be smaller than it",
         ));
     }
+    let strategy = choice(
+        path, "chunk", table, "strategy", STRATEGIES, false, "markdown",
+    )?;
+    let unit = choice(path, "chunk", table, "unit", UNITS, false, "chars")?;
+    let semantic_threshold = match ratio(path, "chunk", table, "semantic_threshold")? {
+        None => None,
+        Some(_) if strategy != "semantic" => {
+            return Err(fail(
+                path,
+                format!(
+                    "[chunk] semantic_threshold is only used by strategy = \"semantic\", not {strategy}"
+                ),
+            ));
+        }
+        Some(value) => Some(value),
+    };
     Ok(Chunk {
         max_passage_chars: max,
         overlap_chars: overlap,
+        strategy,
+        unit,
+        semantic_threshold,
     })
 }
 
@@ -269,7 +294,7 @@ fn retrieve(path: &Path, table: &Table) -> Result<Retrieve> {
         false,
         &defaults.mode,
     )?;
-    let alpha = ratio(path, table, "alpha")?.unwrap_or(defaults.alpha);
+    let alpha = ratio(path, "retrieve", table, "alpha")?.unwrap_or(defaults.alpha);
     let top_k = count(path, "retrieve", table, "top_k")?.unwrap_or(defaults.top_k);
     if top_k == 0 {
         return Err(fail(path, "[retrieve] top_k must be 1 or more"));
@@ -343,17 +368,17 @@ fn count(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<
     }
 }
 
-fn ratio(path: &Path, table: &Table, key: &str) -> Result<Option<f64>> {
+fn ratio(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<f64>> {
     let value = match table.get(key) {
         None => return Ok(None),
         Some(Value::Float(f)) => *f,
         Some(Value::Integer(n)) => *n as f64,
-        Some(_) => return Err(wrong(path, "retrieve", key, "a number from 0 to 1")),
+        Some(_) => return Err(wrong(path, section, key, "a number from 0 to 1")),
     };
     if (0.0..=1.0).contains(&value) {
         Ok(Some(value))
     } else {
-        Err(wrong(path, "retrieve", key, "a number from 0 to 1"))
+        Err(wrong(path, section, key, "a number from 0 to 1"))
     }
 }
 

@@ -127,6 +127,13 @@ impl Embedder for OnnxEmbedder {
             .pop()
             .ok_or_else(|| Error::Model("the model returned no vector for the query".to_owned()))
     }
+
+    fn count_tokens(&self, text: &str) -> Result<usize> {
+        self.tokenizer
+            .encode(text, false)
+            .map(|encoding| encoding.get_ids().len())
+            .map_err(|err| Error::Model(format!("the tokenizer could not count tokens: {err}")))
+    }
 }
 
 fn load_err(err: impl std::fmt::Display) -> Error {

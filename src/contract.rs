@@ -61,9 +61,67 @@ pub trait Parser {
     fn version(&self, rel: &str) -> u32;
 }
 
+/// Measures text in the unit of the chunk settings: characters or tokens of the embedding model.
+pub trait Measure {
+    /// The size of `text`, in the unit.
+    fn size(&self, text: &str) -> Result<usize>;
+}
+
+/// How documents are cut. Values come from `[chunk] strategy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    /// Markdown sections and blocks, packed by paragraph.
+    Markdown,
+    /// Sections, paragraphs, sentences and words, in that order of fallback.
+    Recursive,
+    /// Equal windows of the unit, ignoring sections.
+    Fixed,
+    /// Cuts where the meaning of neighbouring sentences changes.
+    Semantic,
+}
+
+impl Strategy {
+    /// Name used in `basalt.toml`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Recursive => "recursive",
+            Self::Fixed => "fixed",
+            Self::Semantic => "semantic",
+        }
+    }
+}
+
+impl FromStr for Strategy {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, Self::Err> {
+        match text {
+            "markdown" => Ok(Self::Markdown),
+            "recursive" => Ok(Self::Recursive),
+            "fixed" => Ok(Self::Fixed),
+            "semantic" => Ok(Self::Semantic),
+            other => Err(format!(
+                "{other} is not a strategy; use markdown, recursive, fixed or semantic"
+            )),
+        }
+    }
+}
+
+/// Everything a [`Chunker`] needs to cut a document: the limits, in the unit of `measure`,
+/// the strategy and its threshold, and the sentence vectors `semantic` cuts with.
+pub struct Cut<'a> {
+    pub limits: Limits,
+    pub strategy: Strategy,
+    pub threshold: f64,
+    pub measure: &'a dyn Measure,
+    pub sentence_vectors: Option<&'a [Vec<f32>]>,
+}
+
 /// Cuts parsed content into passages.
 pub trait Chunker {
-    fn chunk(&self, content: &Content, limits: &Limits) -> Result<Vec<Passage>>;
+    fn chunk(&self, content: &Content, cut: &Cut) -> Result<Vec<Passage>>;
 }
 
 /// Key in the metadata that holds the model which made the vectors.

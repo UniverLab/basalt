@@ -1,14 +1,27 @@
 //! The `Chunker` contract suite.
 
-use basalt_rag::chunk::Splitter;
-use basalt_rag::contract::{Chunker, Content};
+use basalt_rag::chunk::{Chars, Splitter};
+use basalt_rag::contract::{Chunker, Content, Cut, Strategy};
 use basalt_rag::plan::Limits;
 
-fn roomy() -> Limits {
-    Limits {
-        max_chars: 10_000,
-        overlap_chars: 0,
+static CHARS: Chars = Chars;
+
+/// A cut of the markdown strategy, measured in characters.
+fn cut(max_chars: usize, overlap_chars: usize) -> Cut<'static> {
+    Cut {
+        limits: Limits {
+            max_chars,
+            overlap_chars,
+        },
+        strategy: Strategy::Markdown,
+        threshold: 0.9,
+        measure: &CHARS,
+        sentence_vectors: None,
     }
+}
+
+fn roomy() -> Cut<'static> {
+    cut(10_000, 0)
 }
 
 /// Runs the `Chunker` contract against `chunker`: every kind of content gives passages that
@@ -37,10 +50,7 @@ pub fn check_chunker(chunker: &dyn Chunker) {
     assert_eq!(passages.first().and_then(|p| p.page_start), Some(1));
     assert_eq!(passages.last().and_then(|p| p.page_end), Some(2));
 
-    let small = Limits {
-        max_chars: 20,
-        overlap_chars: 0,
-    };
+    let small = cut(20, 0);
     let long = Content::Text {
         markdown: false,
         text: "one one one\n\ntwo two two\n\nthree three three\n".to_owned(),

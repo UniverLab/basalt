@@ -69,6 +69,11 @@ impl Embedder for FakeEmbedder {
     fn embed_query(&mut self, text: &str) -> Result<Vec<f32>> {
         Ok(vector_for(&prefixed(Kind::Query, text)))
     }
+
+    /// The fake tokenizer splits on white space: one token per word.
+    fn count_tokens(&self, text: &str) -> Result<usize> {
+        Ok(text.split_whitespace().count())
+    }
 }
 
 /// Hashes the text (after the prefix) into a unit vector of `DIMENSIONS` values.

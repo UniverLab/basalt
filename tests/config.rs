@@ -279,3 +279,40 @@ fn the_resolved_settings_of_an_environment_read_back_to_the_same_settings() -> R
     }
     Ok(())
 }
+
+#[test]
+fn an_unknown_strategy_or_unit_lists_the_accepted_values() {
+    let strategy = load_error("[chunk]\nstrategy = \"sentences\"\n");
+    assert!(
+        strategy.contains("markdown, recursive, fixed, semantic"),
+        "message was {strategy}"
+    );
+    let unit = load_error("[chunk]\nunit = \"words\"\n");
+    assert!(unit.contains("chars, tokens"), "message was {unit}");
+}
+
+#[test]
+fn semantic_threshold_is_refused_with_another_strategy() {
+    let message = load_error("[chunk]\nstrategy = \"fixed\"\nsemantic_threshold = 0.5\n");
+    assert!(
+        message.contains("only used by strategy = \"semantic\""),
+        "message was {message}"
+    );
+}
+
+#[test]
+fn semantic_threshold_outside_zero_to_one_is_refused() {
+    let message = load_error("[chunk]\nstrategy = \"semantic\"\nsemantic_threshold = 1.5\n");
+    assert!(message.contains("0 to 1"), "message was {message}");
+}
+
+#[test]
+fn semantic_threshold_is_read_with_semantic() {
+    let dir = write_config(
+        "[chunk]\nstrategy = \"semantic\"\nsemantic_threshold = 0.7\nunit = \"tokens\"\n",
+    );
+    let loaded = config::load(dir.path()).expect("valid");
+    assert_eq!(loaded.chunk.strategy, "semantic");
+    assert_eq!(loaded.chunk.unit, "tokens");
+    assert_eq!(loaded.chunk.semantic_threshold, Some(0.7));
+}

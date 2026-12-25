@@ -11,6 +11,7 @@ pub mod ort_runtime;
 
 use std::path::Path;
 
+use crate::contract::Measure;
 use crate::error::{Error, Result};
 use crate::Progress;
 
@@ -30,6 +31,17 @@ pub trait Embedder {
     fn embed_passages(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>>;
     /// The vector for a search query. The text is prefixed with `query: ` first.
     fn embed_query(&mut self, text: &str) -> Result<Vec<f32>>;
+    /// How many tokens of the model's tokenizer `text` takes.
+    fn count_tokens(&self, text: &str) -> Result<usize>;
+}
+
+/// Measures text in tokens of an embedder's tokenizer: the unit of `[chunk] unit = "tokens"`.
+pub struct TokenMeasure<'a>(pub &'a dyn Embedder);
+
+impl Measure for TokenMeasure<'_> {
+    fn size(&self, text: &str) -> Result<usize> {
+        self.0.count_tokens(text)
+    }
 }
 
 /// Whether a text is a passage stored in the index or a query searched for.

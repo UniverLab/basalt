@@ -54,6 +54,10 @@ impl Embedder for Counting {
     fn embed_query(&mut self, text: &str) -> Result<Vec<f32>> {
         self.inner.embed_query(text)
     }
+
+    fn count_tokens(&self, text: &str) -> Result<usize> {
+        self.inner.count_tokens(text)
+    }
 }
 
 #[cfg(test)]

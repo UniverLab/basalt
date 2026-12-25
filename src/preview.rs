@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokenizers::Tokenizer;
 
 use crate::cache::{self, Cache, Lookup, VECTOR};
+use crate::chunk::{cut_for, Chars};
 use crate::config;
 use crate::contract::{FileRecord, CHUNKING_KEY, MODEL_KEY};
 use crate::embed::fetch::{models_dir, TOKENIZER};
@@ -20,7 +21,6 @@ use crate::error::{Error, Result};
 use crate::index::index_file;
 use crate::init::state_dir;
 use crate::pipeline;
-use crate::plan::Limits;
 use crate::sync::{self, Stages};
 use crate::vectors;
 
@@ -98,11 +98,14 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
         &cache,
         &mut skipped,
     )?;
-    let limits = Limits {
-        max_chars: config.chunk.max_passage_chars,
-        overlap_chars: config.chunk.overlap_chars,
-    };
-    let passages = sync::chunk_changed(&plan.changed, stages.chunker, &limits)?;
+    if config.chunk.unit == "tokens" || config.chunk.strategy == "semantic" {
+        return Err(Error::Config {
+            path: root.join(config::CONFIG_FILE),
+            message: "preview counts characters and does not load the model; with unit = \"tokens\" or strategy = \"semantic\" run sync instead".to_owned(),
+        });
+    }
+    let cut = cut_for(&config.chunk, &Chars)?;
+    let passages = sync::chunk_changed(&plan.changed, stages.chunker, &cut, &HashMap::new())?;
     let parsed = plan.changed.iter().filter(|(_, c)| c.is_some()).count();
     let texts = distinct_texts(&passages);
     let mut new_texts = Vec::new();

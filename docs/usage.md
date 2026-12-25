@@ -53,7 +53,7 @@ Parsed text and vectors are kept in a cache, `.basalt/cache.db`, shared by every
 
 Only one `sync` runs in a collection at a time. A second one waits about 10 seconds, then stops with a `busy` error.
 
-Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `chunk.max_passage_chars`.
+Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `chunk.max_passage_chars`. `[chunk] strategy` chooses the cut: `markdown` (the default, above), `recursive` (sections, then paragraphs, sentences and words, cutting only what is too long), `fixed` (equal windows, ignoring headings; a window takes the heading path its lines share) or `semantic` (cuts where the meaning of neighbouring sentences changes, using the embedding model; `sync` makes the vectors). `[chunk] unit = "tokens"` counts the limit and the overlap in tokens of the embedding model instead of characters. `[chunk] semantic_threshold` (from 0 to 1, default 0.9) is refused with any other strategy. `preview` does not load the model, so it refuses `semantic` and `unit = "tokens"`; run `sync` for those.
 
 PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` (or `page 3` when it is one page) where Markdown cites lines. Words split by a hyphen at a line end are joined. A header, footer or page number is left out when the same line repeats on at least half of the pages, in a document of three pages or more.
 
@@ -244,8 +244,11 @@ respect_gitignore = false     # true also leaves out the files that .gitignore l
 [parse]                       # no keys yet
 
 [chunk]
-max_passage_chars = 1600      # longest passage, in characters
-overlap_chars = 200           # characters repeated at the start of the next passage
+max_passage_chars = 1600      # longest passage, in units of `unit`
+overlap_chars = 200           # units repeated at the start of the next passage
+strategy = "markdown"         # markdown, recursive, fixed or semantic
+unit = "chars"                # chars, or tokens of the embedding model
+# semantic_threshold = 0.9    # with strategy = "semantic" only: where it cuts, from 0 to 1
 
 [embed]
 provider = "onnx"             # only onnx for now
@@ -266,7 +269,7 @@ top_k = 5                     # passages a query prints, unless `query --limit` 
 
 An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. No stage reads the variable yet, so a missing variable is not reported yet.
 
-`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `embed.model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
+`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. `embed.model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
 
 `basalt-rag config` prints the settings the collection resolves to, as TOML text; `basalt-rag config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
 
