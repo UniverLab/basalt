@@ -51,7 +51,7 @@ Parsed text and vectors are kept in a cache, `.basalt/cache.db`, shared by every
 
 `basalt-rag cache` shows the entries and the size of each stage of the cache. `basalt-rag cache prune` removes the entries that no index of the collection uses and says how much space it freed.
 
-Only one `sync` runs in a collection at a time. A second one waits up to 30 seconds, then stops with a `busy` error. When the lock is held by the watcher, the error says that the watcher is updating the collection.
+Only one `sync` runs in a collection at a time. A second one waits up to 30 seconds, then stops with a `busy` error. When the lock is held by the watcher, the error also says that the watcher may be updating the collection.
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `chunk.max_passage_chars`. `[chunk] strategy` chooses the cut: `markdown` (the default, above), `recursive` (sections, then paragraphs, sentences and words, cutting only what is too long), `fixed` (equal windows, ignoring headings; a window takes the heading path its lines share) or `semantic` (cuts where the meaning of neighbouring sentences changes, using the embedding model; `sync` makes the vectors). `[chunk] unit = "tokens"` counts the limit and the overlap in tokens of the embedding model instead of characters. `[chunk] semantic_threshold` (from 0 to 1, default 0.9) is refused with any other strategy. `preview` does not load the model, so it refuses `semantic` and `unit = "tokens"`; run `sync` for those.
 
@@ -70,7 +70,7 @@ basalt-rag watch
 basalt-rag watch notes
 ```
 
-`watch` keeps the registered collections up to date while their files change, so the next question already finds the new text. It watches every registered collection with a local source, or only the names given. Each update prints one line: the collection, the files added (`+`), changed (`~`) and removed (`-`), the passages embedded and the time, for example `notes: +2 ~1 -1, 14 embedded, 0.8 s`. Leave it running in a terminal, or install it as a service (below).
+`watch` keeps the registered collections up to date while their files change, so the next question already finds the new text. It watches every registered collection with a local source, or only the names given. Each update prints one line: the collection, the files added (`+`), changed (`~`, not counting the added ones) and removed (`-`), the passages embedded and the time, for example `notes: +2 ~1 -1, 14 embedded, 0.8 s`. `--env NAME` watches through that environment's source and store, as `sync --env` does. An unknown name is reported for each collection, and each one is tried again later with the waits below. Leave it running in a terminal, or install it as a service (below).
 
 An event only wakes the watcher. What changed is decided by the same check as `sync`: size, modification time and SHA-256. A burst of changes is grouped: the update starts 2 seconds after the last change, and at the latest 30 seconds after the first. Only the passages whose text changed are embedded; a moved file embeds nothing.
 
@@ -273,6 +273,7 @@ The tools never create, forget or reconfigure a collection, and they read only w
 [source]
 type = "local"                # where the files come from; only local for now
 respect_gitignore = false     # true also leaves out the files that .gitignore lists
+# watch = true                # false leaves this collection out of `watch` and `mcp`
 
 [parse]                       # no keys yet
 
@@ -306,6 +307,6 @@ An unknown key, a wrong type or a value that is not accepted stops the command b
 
 `basalt-rag config` prints the settings the collection resolves to, as TOML text; `basalt-rag config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
 
-An environment replaces the `[source]` or `[store]` section (or both) of the file when you pass `--env NAME` to `sync`, `query`, `status`, `eval`, `config` or `mcp`. Write it as `[env.NAME.source]` or `[env.NAME.store]`, with `type` set, because the whole section is replaced and nothing is merged. Each environment keeps its own index in `.basalt/env/NAME/`, so syncing one never changes another. An unknown name stops `sync`, `query`, `eval`, `config` and `mcp` with an error that lists the names that exist; `status` reports it as `broken` with the same list. `local` is reserved, and `init` does not take `--env`.
+An environment replaces the `[source]` or `[store]` section (or both) of the file when you pass `--env NAME` to `sync`, `query`, `status`, `eval`, `config`, `mcp` or `watch`. Write it as `[env.NAME.source]` or `[env.NAME.store]`, with `type` set, because the whole section is replaced and nothing is merged. Each environment keeps its own index in `.basalt/env/NAME/`, so syncing one never changes another. An unknown name stops `sync`, `query`, `eval`, `config` and `mcp` with an error that lists the names that exist; `status` reports it as `broken` with the same list. `local` is reserved, and `init` does not take `--env`.
 
 Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basalt.toml`.
