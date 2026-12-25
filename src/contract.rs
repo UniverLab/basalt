@@ -70,6 +70,16 @@ pub trait Parser {
     /// Version of the output for `rel`. Whoever changes what `parse` returns raises it, so the
     /// parsed text cached under the old version is not used.
     fn version(&self, rel: &str) -> u32;
+    /// The settings `parse` depends on for `rel`, beyond the bytes and the version: a command's
+    /// argument list, for instance. The parsed text is cached under them.
+    fn settings(&self, _rel: &str) -> String {
+        String::new()
+    }
+    /// What the parser is set to: the commands and whether they are confirmed. A change of it
+    /// makes `sync` read every file again; empty when there is nothing to say.
+    fn state(&self) -> String {
+        String::new()
+    }
 }
 
 /// Measures text in the unit of the chunk settings: characters or tokens of the embedding model.

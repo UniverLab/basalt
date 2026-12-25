@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::commands::Commands;
 use crate::contract::{Content, Parser};
 use crate::frontmatter;
 use crate::pdf::child::PdfRunner;
@@ -14,24 +15,37 @@ use crate::scan::{self, Kind};
 /// such a file changes, so the parsed text cached under the old version is not used.
 pub const PARSE_VERSION_TEXT: u32 = 2;
 
-/// Version of the PDF output; raised the same way as [`PARSE_VERSION_TEXT`].
-pub const PARSE_VERSION_PDF: u32 = 1;
+/// Version of the PDF output; raised the same way as [`PARSE_VERSION_TEXT`]. Version 2 adds
+/// OCR of the pages with no text.
+pub const PARSE_VERSION_PDF: u32 = 2;
 
 /// Why a PDF with no text layer is not indexed.
 const SCANNED: &str = "scanned: no text layer";
 
 /// Parses the files of a folder. A PDF is read from disk through `runner`, under `root`,
-/// because the child process reads the file by its path.
-#[derive(Debug, Clone, Copy)]
+/// because the child process reads the file by its path. A file whose extension has a
+/// command in `[parse.commands]` is read by that command instead.
+#[derive(Debug, Clone)]
 pub struct Documents<'a> {
     root: &'a Path,
     runner: &'a PdfRunner,
+    commands: Commands,
 }
 
 impl<'a> Documents<'a> {
     #[must_use]
     pub fn new(root: &'a Path, runner: &'a PdfRunner) -> Self {
-        Self { root, runner }
+        Self::with_commands(root, runner, Commands::default())
+    }
+
+    /// Like [`Documents::new`], with the commands of the collection.
+    #[must_use]
+    pub fn with_commands(root: &'a Path, runner: &'a PdfRunner, commands: Commands) -> Self {
+        Self {
+            root,
+            runner,
+            commands,
+        }
     }
 }
 
@@ -43,17 +57,44 @@ impl Parser for Documents<'_> {
         }
     }
 
+    fn state(&self) -> String {
+        self.commands.state_text()
+    }
+
+    fn settings(&self, rel: &str) -> String {
+        let is_pdf = matches!(scan::kind_of(Path::new(rel)), Some(Kind::Pdf));
+        self.commands.settings_for(rel, is_pdf)
+    }
+
     fn parse(&self, rel: &str, bytes: &[u8]) -> Result<Content, String> {
-        match scan::kind_of(Path::new(rel)) {
-            Some(Kind::Pdf) => pdf_content(&self.root.join(rel), self.runner),
-            Some(Kind::Markdown) => text_of(bytes).map(|text| markdown_content(&text)),
-            _ => text_of(bytes).map(|text| Content::Text {
-                markdown: false,
-                text,
-                fields: Vec::new(),
-                fields_ok: true,
-            }),
+        let path = self.root.join(rel);
+        if self.commands.argv_for(rel).is_some() {
+            return self.command_content(rel, &path);
         }
+        match scan::kind_of(Path::new(rel)) {
+            Some(Kind::Pdf) => pdf_content(&path, self.runner, &self.commands),
+            Some(Kind::Markdown) => text_of(bytes).map(|text| markdown_content(&text)),
+            _ => text_of(bytes).map(plain),
+        }
+    }
+}
+
+impl Documents<'_> {
+    /// The text a configured command gives for `rel`.
+    fn command_content(&self, rel: &str, path: &Path) -> Result<Content, String> {
+        self.commands.check_allowed()?;
+        let argv = self.commands.argv_for(rel).unwrap_or_default();
+        self.commands.run(argv, path, None).map(plain)
+    }
+}
+
+/// Plain text, with no fields and no Markdown rules.
+fn plain(text: String) -> Content {
+    Content::Text {
+        markdown: false,
+        text,
+        fields: Vec::new(),
+        fields_ok: true,
     }
 }
 
@@ -73,18 +114,50 @@ fn markdown_content(text: &str) -> Content {
 }
 
 /// The paragraphs of a PDF, read in a child process; or the reason it is skipped.
-fn pdf_content(path: &Path, runner: &PdfRunner) -> Result<Content, String> {
+fn pdf_content(path: &Path, runner: &PdfRunner, commands: &Commands) -> Result<Content, String> {
     match runner.extract(path)? {
-        PdfText::Pages(pages) => {
-            let paragraphs = clean(&pages);
-            if paragraphs.is_empty() {
-                Err(SCANNED.to_owned())
-            } else {
-                Ok(Content::Pages(paragraphs))
-            }
-        }
+        PdfText::Pages(pages) => pages_content(path, pages, commands),
         PdfText::Scanned => Err(SCANNED.to_owned()),
         PdfText::Encrypted => Err("encrypted".to_owned()),
+    }
+}
+
+/// The text of the pages of a PDF. Pages with no text go to the OCR command when one is
+/// configured: a command with `{page}` runs once per blank page; one without runs once for a
+/// file whose pages are all blank. Otherwise the pages are indexed as they are.
+fn pages_content(path: &Path, pages: Vec<String>, commands: &Commands) -> Result<Content, String> {
+    let blank: Vec<usize> = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.trim().is_empty())
+        .map(|(index, _)| index)
+        .collect();
+    let per_page = commands.ocr.iter().any(|arg| arg.contains("{page}"));
+    let whole_file = blank.len() == pages.len();
+    if blank.is_empty() || commands.ocr.is_empty() || (!per_page && !whole_file) {
+        return paragraphs(&pages);
+    }
+    commands.check_allowed()?;
+    if !per_page {
+        return commands.run(&commands.ocr, path, None).map(plain);
+    }
+    let mut pages = pages;
+    for index in blank {
+        let text = commands.ocr_page(path, index + 1)?;
+        if let Some(slot) = pages.get_mut(index) {
+            *slot = text;
+        }
+    }
+    paragraphs(&pages)
+}
+
+/// The paragraphs of the pages, or the reason a PDF with no text is skipped.
+fn paragraphs(pages: &[String]) -> Result<Content, String> {
+    let paragraphs = clean(pages);
+    if paragraphs.is_empty() {
+        Err(SCANNED.to_owned())
+    } else {
+        Ok(Content::Pages(paragraphs))
     }
 }
 

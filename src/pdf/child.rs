@@ -2,19 +2,17 @@
 //! [`PdfText`] result as JSON; [`extract_isolated`] runs that under a time limit, so a file
 //! that crashes or hangs the parser is reported and the rest of the sync goes on.
 
-use std::io::{Read, Write};
+use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::process::ExitStatus;
+use std::time::Duration;
 
 use super::{pages_of, PdfText};
+use crate::isolate::{run_limited, Stop};
 
 /// How long one PDF may take before it is abandoned.
 pub const PDF_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How often the parent checks whether the child has finished.
-const POLL: Duration = Duration::from_millis(20);
 
 /// Name of the hidden subcommand that reads one PDF in a child process.
 pub const CHILD_COMMAND: &str = "internal-pdf-extract";
@@ -66,53 +64,21 @@ pub fn extract_isolated(
     path: &Path,
     timeout: Duration,
 ) -> Result<PdfText, String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("could not start the PDF reader: {err}"))?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let status = wait_for(&mut child, timeout)?;
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    if !status.success() {
-        return Err(crash_reason(&status, &stderr));
+    let mut argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+    argv.push(path.as_os_str().to_owned());
+    // The PDF reader's output is not capped: its result is the whole text of the file.
+    let finished = run_limited(program.as_os_str(), &argv, None, timeout, u64::MAX).map_err(
+        |stop| match stop {
+            Stop::TimedOut => "timed out".to_owned(),
+            other => format!("could not start the PDF reader: {other}"),
+        },
+    )?;
+    if !finished.status.success() {
+        return Err(crash_reason(&finished.status, &finished.stderr));
     }
-    let result: Result<PdfText, String> = serde_json::from_slice(&stdout)
+    let result: Result<PdfText, String> = serde_json::from_slice(&finished.stdout)
         .map_err(|_| "unreadable: the PDF reader gave no result".to_owned())?;
     result
-}
-
-/// Reads a child's pipe to the end on its own thread, so a full pipe never blocks the child.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buffer = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut buffer);
-        }
-        buffer
-    })
-}
-
-/// Waits for the child to exit. At the limit it is killed and `timed out` is returned.
-fn wait_for(child: &mut Child, timeout: Duration) -> Result<ExitStatus, String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("timed out".to_owned());
-            }
-            Err(err) => return Err(format!("could not wait for the PDF reader: {err}")),
-        }
-    }
 }
 
 fn crash_reason(status: &ExitStatus, stderr: &[u8]) -> String {

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use crate::commands_consent;
 use crate::config::{self, Config};
 use crate::contract::Store;
 use crate::contract::{CHUNKING_KEY, MODEL_KEY};
@@ -235,6 +236,7 @@ pub fn status_in(root: &Path, env: Option<&str>, home: &Path) -> Report {
             report.model = config.embed.model.clone();
             check_model_supported(&config, &mut report);
             check_index(root, env, &config, &mut report);
+            check_commands(root, &config, &mut report);
         }
         Err(err) => report.problems.push(problem(
             Verdict::Broken,
@@ -246,6 +248,19 @@ pub fn status_in(root: &Path, env: Option<&str>, home: &Path) -> Report {
         .problems
         .sort_by_key(|problem| Reverse(problem.verdict));
     report
+}
+
+/// Commands in `basalt.toml` that the person has not confirmed: their files stay out of the
+/// index until a `sync` asks about them. A warning, since search works on what is indexed.
+fn check_commands(root: &Path, config: &Config, report: &mut Report) {
+    let has_commands = !config.parse.commands.is_empty() || !config.parse.ocr.is_empty();
+    if has_commands && !commands_consent::is_confirmed(root, &config.parse) {
+        report.problems.push(problem(
+            Verdict::Ready,
+            "commands not confirmed, so files they read are left out of search",
+            SYNC,
+        ));
+    }
 }
 
 fn problem(verdict: Verdict, message: impl Into<String>, fix: &str) -> Problem {

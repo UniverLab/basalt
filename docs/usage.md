@@ -183,6 +183,74 @@ Errors under `--json` are printed the same way on stdout, with `"error": {"code"
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
+## Other formats and scanned PDFs
+
+Basalt reads Markdown, plain text and PDF itself. For other files, and for scanned PDFs, a
+collection can name a program that makes the text: it goes in `basalt.toml`, and Basalt ships
+none of them.
+
+```toml
+[parse]
+timeout_seconds = 120                  # limit of each run, in seconds (default 120)
+ocr = ["python3", "/absolute/path/rapidocr_page.py", "{input}", "{page}"]
+[parse.commands]
+docx = ["pandoc", "{input}", "-t", "markdown"]
+```
+
+- `[parse.commands]` maps an extension to a command. `{input}` is the file path; the program's
+  standard output is the text. It runs without a shell, in a temporary folder, and is ended at
+  `timeout_seconds` or when it writes more than 32 MiB.
+- `ocr` runs for PDF pages with no text. With `{page}` it runs once per blank page; without it,
+  it runs once for a PDF whose pages are all blank.
+- A command that fails, times out or is not installed leaves its file out; `sync` says which
+  file and why, and the rest of the sync goes on.
+- The commands only run after you confirm them. `basalt-rag sync` shows them and asks once, and
+  asks again when they change; `sync --yes` confirms without asking. Without a terminal, sync
+  stops before running anything. `query`, `mcp` and watchers leave unconfirmed files pending.
+  The confirmation is kept in `~/.basalt/consent.toml`, outside the collection.
+- Each output is cached, so a command runs once per file and command.
+
+Tesseract reads images (scans saved as PNG or JPEG). Tesseract 5 writes to standard output when
+its output name is `stdout`, so the image types map straight to it:
+
+```toml
+[parse.commands]
+png = ["tesseract", "{input}", "stdout"]
+jpg = ["tesseract", "{input}", "stdout"]
+```
+
+Docling reads Office files, HTML and PDF, and writes Markdown into a folder rather than to standard
+output, so the example takes a small script. It is written for the docling 2.x command line
+(`pip install docling`); `--to md` and `--output DIR` are from its CLI reference, and this example
+has not been run against a specific release here. Save this as `docling_md.sh`, make it executable,
+and give its absolute path:
+
+```sh
+#!/bin/sh
+# Prints the Markdown that docling makes of the file given as $1.
+out=$(mktemp -d) || exit 1
+docling --to md --output "$out" "$1" >/dev/null 2>&1 || { rm -rf "$out"; exit 1; }
+cat "$out"/*.md
+rm -rf "$out"
+```
+
+```toml
+[parse.commands]
+docx = ["sh", "/absolute/path/docling_md.sh", "{input}"]
+pptx = ["sh", "/absolute/path/docling_md.sh", "{input}"]
+```
+
+RapidOCR (ONNX, CPU) is a light OCR engine. Install it with `pip install rapidocr onnxruntime
+pypdfium2`, save this as `rapidocr_page.py`, and give its absolute path in `ocr`:
+
+```python
+import sys, pypdfium2
+from rapidocr import RapidOCR
+page = pypdfium2.PdfDocument(sys.argv[1])[int(sys.argv[2]) - 1]
+result = RapidOCR()(page.render(scale=200 / 72).to_numpy())
+print("\n".join(result.txts or []))
+```
+
 ## Status
 
 When search does not give what you expect, `status` explains why:

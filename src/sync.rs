@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use crate::cache::{self, Cache, Lookup, PARSE, VECTOR};
 use crate::chunk::{self, cut_for, Chars};
+use crate::commands::Commands;
+use crate::commands_consent;
 use crate::config;
 use crate::contract::{
     Chunker, Commit, Content, Cut, Entry, FileRecord, Item, Measure, Parser, Source, Store,
@@ -30,6 +32,9 @@ use crate::Progress;
 
 mod chunking;
 pub(crate) use chunking::{chunk_changed, Chunked};
+
+/// Index key of the commands the files were read with (see [`crate::commands::Commands::state_text`]).
+pub const PARSE_COMMANDS_KEY: &str = "parse_commands";
 
 /// How long a sync waits for another sync of the same collection to finish. A watcher
 /// holds this lock only while it updates, so a manual sync waits out a short update.
@@ -92,6 +97,7 @@ pub fn sync_in_confirmed(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
+    commands_consent::confirm_for_sync(root, &config.parse, assume_yes)?;
     confirm_remote(root, env, &config.embed, assume_yes, progress)?;
     let mut embedder = pipeline::embedder(root, &config.embed, progress)?;
     let runner = pipeline::pdf_runner()?;
@@ -222,8 +228,12 @@ pub fn sync_into(
         embedder.embed_passages(&[" "])?;
     }
     let (mut store, rebuilt) = pipeline::open_for_sync_sized(state, embedder.dimensions())?;
-    let source = pipeline::source(root, &config.source);
-    let parser = pipeline::parser(root, runner);
+    let commands = Commands::from_parse(
+        &config.parse,
+        commands_consent::is_confirmed(root, &config.parse),
+    );
+    let source = pipeline::source_with(root, &config.source, &commands.extensions());
+    let parser = pipeline::parser_with(root, runner, commands);
     let chunker = pipeline::chunker();
     let stages = Stages {
         source: source.as_ref(),
@@ -265,8 +275,12 @@ pub fn sync_stages(
     let chunking = config::chunking_text(chunk);
     // A different model means every vector is stale, and other passage settings mean every
     // passage is cut differently; either way every file is read again.
+    // The commands a file was read with are part of what it was read with: a change of them
+    // reads every file again, and so does confirming commands that were pending.
+    let state = stages.parser.state();
     let rebuild = store.meta_get(MODEL_KEY)?.as_deref() != Some(model.as_str())
-        || store.meta_get(CHUNKING_KEY)?.as_deref() != Some(chunking.as_str());
+        || store.meta_get(CHUNKING_KEY)?.as_deref() != Some(chunking.as_str())
+        || store.meta_get(PARSE_COMMANDS_KEY)?.unwrap_or_default() != state;
     let stored: HashMap<String, FileRecord> = store
         .files()?
         .into_iter()
@@ -309,6 +323,7 @@ pub fn sync_stages(
         progress,
     )?;
     store.apply(&plan.commit(chunked, &model, &chunking))?;
+    store.meta_set(PARSE_COMMANDS_KEY, &state)?;
     Ok(SyncReport {
         files_read: plan.indexed,
         passages: store.counts()?.passages,
@@ -536,7 +551,11 @@ fn read_item(
         plan.indexed += 1;
         return Ok(());
     }
-    let key = cache::parse_key(&hash, "", stages.parser.version(&item.rel));
+    let key = cache::parse_key(
+        &hash,
+        &stages.parser.settings(&item.rel),
+        stages.parser.version(&item.rel),
+    );
     if let Some(content) = cached_content(cache, &key, plan)? {
         plan.changed
             .push((record_for(item, hash, None), Some(content)));

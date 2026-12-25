@@ -36,10 +36,20 @@ pub type Skipped = Vec<(String, String)>;
 /// that were skipped with the reason. Nothing is read, only listed and stat'ed.
 #[must_use]
 pub fn scan(root: &Path, source: &config::Source) -> (Vec<Candidate>, Skipped) {
+    scan_with(root, source, &[])
+}
+
+/// Like [`scan`], also listing the files whose extension is in `extra` (those a command reads).
+#[must_use]
+pub fn scan_with(
+    root: &Path,
+    source: &config::Source,
+    extra: &[String],
+) -> (Vec<Candidate>, Skipped) {
     let mut found = Vec::new();
     let mut skipped = Vec::new();
     for item in walker(root, source) {
-        visit(root, item, &mut found, &mut skipped);
+        visit(root, item, extra, &mut found, &mut skipped);
     }
     (found, skipped)
 }
@@ -122,6 +132,7 @@ fn is_build_folder(entry: &DirEntry) -> bool {
 fn visit(
     root: &Path,
     item: Result<DirEntry, ignore::Error>,
+    extra: &[String],
     found: &mut Vec<Candidate>,
     skipped: &mut Skipped,
 ) {
@@ -140,7 +151,7 @@ fn visit(
         return;
     }
     let rel = relative(root, entry.path());
-    if kind_of(entry.path()).is_none() {
+    if kind_of(entry.path()).is_none() && !has_extension(entry.path(), extra) {
         skipped.push((rel, "unsupported type".to_owned()));
         return;
     }
@@ -169,22 +180,41 @@ fn mtime_ns(meta: &Metadata) -> i64 {
 }
 
 /// The local folder as a [`Source`]: the files found by [`scan`], read from disk.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LocalFolder<'a> {
     root: &'a Path,
     source: &'a config::Source,
+    extra: Vec<String>,
 }
 
 impl<'a> LocalFolder<'a> {
     #[must_use]
     pub fn new(root: &'a Path, source: &'a config::Source) -> Self {
-        Self { root, source }
+        Self {
+            root,
+            source,
+            extra: Vec::new(),
+        }
     }
+
+    /// Also lists the files with these extensions, lowercase and without the dot.
+    #[must_use]
+    pub fn with_extensions(mut self, extra: &[String]) -> Self {
+        self.extra = extra.to_vec();
+        self
+    }
+}
+
+/// Whether the extension of `path` is one of `extra` (compared without case).
+fn has_extension(path: &Path, extra: &[String]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| extra.iter().any(|wanted| wanted.eq_ignore_ascii_case(ext)))
 }
 
 impl Source for LocalFolder<'_> {
     fn list(&self) -> crate::error::Result<Listing> {
-        let (found, skipped) = scan(self.root, self.source);
+        let (found, skipped) = scan_with(self.root, self.source, &self.extra);
         Ok(Listing {
             items: found
                 .into_iter()

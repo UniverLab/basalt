@@ -7,8 +7,8 @@ use std::path::Path;
 use toml::{Table, Value};
 
 use super::{
-    Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, CONTEXTS, MODES, PROVIDERS,
-    SOURCE_TYPES, STORE_TYPES, STRATEGIES, UNITS,
+    Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, CONTEXTS, DEFAULT_TIMEOUT_SECONDS,
+    MODES, PROVIDERS, SOURCE_TYPES, STORE_TYPES, STRATEGIES, UNITS,
 };
 use crate::embed::remote::{self, OPENAI_URL};
 use crate::error::{Error, Result};
@@ -63,7 +63,7 @@ fn base(path: &Path, table: &Table) -> Result<Config> {
         None => defaults.source,
     };
     let parse = match section(path, table, "parse")? {
-        Some(t) => empty(path, "parse", t).map(|()| Parse {})?,
+        Some(t) => parse_section(path, t)?,
         None => defaults.parse,
     };
     let chunk = match section(path, table, "chunk")? {
@@ -200,8 +200,82 @@ fn eval(path: &Path, table: &Table) -> Result<Eval> {
     Ok(Eval { matrix })
 }
 
-fn empty(path: &Path, name: &str, table: &Table) -> Result<()> {
-    check_keys(path, &format!("[{name}]"), table, &[])
+/// `[parse]`: `commands` (extension to argument list), `ocr` (argument list) and
+/// `timeout_seconds` (1 or more).
+fn parse_section(path: &Path, table: &Table) -> Result<Parse> {
+    check_keys(
+        path,
+        "[parse]",
+        table,
+        &["commands", "ocr", "timeout_seconds"],
+    )?;
+    let mut commands = BTreeMap::new();
+    match table.get("commands") {
+        None => {}
+        Some(Value::Table(map)) => {
+            for (ext, value) in map {
+                let name = ext.trim_start_matches('.').to_lowercase();
+                if name.is_empty() || name.contains(['/', '\\']) {
+                    return Err(fail(
+                        path,
+                        format!("[parse.commands] {ext} is not an extension"),
+                    ));
+                }
+                let what = format!("[parse.commands] {ext}");
+                commands.insert(name, argv(path, &what, value)?);
+            }
+        }
+        Some(_) => {
+            return Err(wrong(
+                path,
+                "parse",
+                "commands",
+                "a table of extension = [command, arguments...]",
+            ))
+        }
+    }
+    let ocr = match table.get("ocr") {
+        None => Vec::new(),
+        Some(value) => argv(path, "[parse] ocr", value)?,
+    };
+    let timeout_seconds = match count(path, "parse", table, "timeout_seconds")? {
+        None => DEFAULT_TIMEOUT_SECONDS,
+        Some(0) => {
+            return Err(wrong(
+                path,
+                "parse",
+                "timeout_seconds",
+                "a whole number of seconds, 1 or more",
+            ))
+        }
+        Some(seconds) => seconds as u64,
+    };
+    Ok(Parse {
+        commands,
+        ocr,
+        timeout_seconds,
+    })
+}
+
+/// A command as a non-empty list of non-empty strings: the program, then its arguments.
+fn argv(path: &Path, what: &str, value: &Value) -> Result<Vec<String>> {
+    let Value::Array(items) = value else {
+        return Err(fail(
+            path,
+            format!("{what} must be a list of arguments, such as [\"tool\", \"{{input}}\"]"),
+        ));
+    };
+    let mut args = Vec::new();
+    for item in items {
+        match item {
+            Value::String(arg) => args.push(arg.clone()),
+            _ => return Err(fail(path, format!("{what} must hold only strings"))),
+        }
+    }
+    if args.first().is_none_or(|program| program.trim().is_empty()) {
+        return Err(fail(path, format!("{what} needs a program to run")));
+    }
+    Ok(args)
 }
 
 fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {

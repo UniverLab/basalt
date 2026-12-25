@@ -38,9 +38,6 @@ pub fn pages_of(bytes: &[u8]) -> Result<PdfText, String> {
         .keys()
         .map(|number| doc.extract_text(&[*number]).unwrap_or_default())
         .collect();
-    if pages.iter().all(|text| text.trim().is_empty()) {
-        Ok(PdfText::Scanned)
-    } else {
-        Ok(PdfText::Pages(pages))
-    }
+    // Every page is given, blank ones too: OCR needs to know which pages to read.
+    Ok(PdfText::Pages(pages))
 }

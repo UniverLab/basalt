@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use crate::chunk::Splitter;
+use crate::commands::Commands;
 use crate::config;
 use crate::contract::{Chunker, Listing, Parser, Retriever, Source, Store, MODEL_KEY};
 use crate::embed::fetch::{self, HttpFetcher, MODEL, TOKENIZER};
@@ -69,6 +70,24 @@ pub fn source<'a>(root: &'a Path, settings: &'a config::Source) -> Box<dyn Sourc
 /// The parser that turns the files of `root` into content, reading PDFs through `reader`.
 pub fn parser<'a>(root: &'a Path, runner: &'a PdfRunner) -> Box<dyn Parser + 'a> {
     Box::new(Documents::new(root, runner))
+}
+
+/// Like [`parser`], with the commands of `[parse]` that read the other formats and the OCR.
+pub fn parser_with<'a>(
+    root: &'a Path,
+    runner: &'a PdfRunner,
+    commands: Commands,
+) -> Box<dyn Parser + 'a> {
+    Box::new(Documents::with_commands(root, runner, commands))
+}
+
+/// Like [`source`], also listing the files with these extensions (those a command reads).
+pub fn source_with<'a>(
+    root: &'a Path,
+    settings: &'a config::Source,
+    extensions: &[String],
+) -> Box<dyn Source + 'a> {
+    Box::new(LocalFolder::new(root, settings).with_extensions(extensions))
 }
 
 /// The chunker that cuts parsed content into passages.

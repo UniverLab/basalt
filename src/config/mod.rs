@@ -42,7 +42,11 @@ pub const TEMPLATE: &str = "\
 # respect_gitignore = false        # true also leaves out the files that .gitignore lists
 # watch = true                     # false leaves this collection out of `watch` and `mcp`
 
-[parse]                          # no keys yet
+[parse]                          # commands that read other formats; see docs/usage.md
+# timeout_seconds = 120            # limit of each command run, in seconds (1 or more)
+# ocr = [\"tesseract\", \"{input}\", \"stdout\"]  # PDF pages with no text; {page} when present
+# [parse.commands]                 # extension = [program, arguments...]; {input} is the file
+# docx = [\"pandoc\", \"{input}\", \"-t\", \"markdown\"]
 
 [chunk]
 # max_passage_chars = 1600         # longest passage, in characters, before a long section is split
@@ -117,9 +121,28 @@ fn is_none_context(value: &String) -> bool {
     value == "none"
 }
 
-/// `[parse]`: no keys yet.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Parse {}
+/// `[parse]`: the commands that turn files Basalt does not read itself into text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Parse {
+    /// Extension in lowercase without the dot, to the command: a list of arguments whose
+    /// `{input}` is replaced by the file path. Its standard output is the text.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, Vec<String>>,
+    /// Command of the same form for PDF pages with no text layer; `{page}` is the page number
+    /// when present. Empty means no OCR.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ocr: Vec<String>,
+    /// Limit of each command run, in seconds. Each page of OCR is one run.
+    #[serde(skip_serializing_if = "is_default_timeout")]
+    pub timeout_seconds: u64,
+}
+
+/// The default limit of a command run, in seconds.
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
+
+fn is_default_timeout(value: &u64) -> bool {
+    *value == DEFAULT_TIMEOUT_SECONDS
+}
 
 /// `[chunk]`: how the folder is split into passages.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -212,7 +235,11 @@ impl Default for Config {
                 respect_gitignore: false,
                 watch: true,
             },
-            parse: Parse {},
+            parse: Parse {
+                commands: BTreeMap::new(),
+                ocr: Vec::new(),
+                timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            },
             chunk: Chunk {
                 max_passage_chars: 1600,
                 overlap_chars: 200,
