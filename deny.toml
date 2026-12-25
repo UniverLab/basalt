@@ -24,7 +24,7 @@ ignore = [
 
 [licenses]
 version = 2
-# Permissive licenses compatible with shipping MIT/Apache binaries.
+# Permissive licenses compatible with shipping an Apache-2.0 binary.
 allow = [
   "MIT",
   "Apache-2.0",

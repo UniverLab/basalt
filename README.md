@@ -10,4 +10,4 @@ Every change is judged by `scripts/gates.sh` (lints, coverage, proofs, architect
 
 ## License
 
-MIT or Apache-2.0, at your option.
+[Apache-2.0](LICENSE).
