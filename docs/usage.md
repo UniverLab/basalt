@@ -60,7 +60,7 @@ Markdown is split by heading, then by paragraph. Code blocks and tables are not 
 PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` (or `page 3` when it is one page) where Markdown cites lines. Words split by a hyphen at a line end are joined. A header, footer or page number is left out when the same line repeats on at least half of the pages, in a document of three pages or more.
 
 - Each PDF is read in its own process with a 30-second limit. A file that crashes or runs past the limit is reported by name with the reason (`crashed: ...` or `timed out`), and the rest of the sync goes on. A failed file is not read again until it changes.
-- A PDF with no text layer (a scan) is reported as `scanned: no text layer` and is not indexed. Basalt does not run OCR. An encrypted PDF is reported as `encrypted`.
+- A PDF with no text layer (a scan) is reported as `scanned: no text layer` and is not indexed, unless `[parse] ocr` names a command that reads it (see [Other formats and scanned PDFs](#other-formats-and-scanned-pdfs)). Basalt does not ship an OCR engine. An encrypted PDF is reported as `encrypted`.
 - A paragraph never runs over a page break, so a passage cites the page it is on; a word split across two pages is not joined.
 - Reading order is best effort: in two-column papers the lines of the two columns can be mixed in one passage.
 - Images, tables as structured data, and Office formats are not read.
@@ -241,7 +241,9 @@ pptx = ["sh", "/absolute/path/docling_md.sh", "{input}"]
 ```
 
 RapidOCR (ONNX, CPU) is a light OCR engine. Install it with `pip install rapidocr onnxruntime
-pypdfium2`, save this as `rapidocr_page.py`, and give its absolute path in `ocr`:
+pypdfium2`, save this as `rapidocr_page.py`, and give its absolute path in `ocr`. The snippet
+follows the RapidOCR 3.x Python API as published; it has not been run against a specific release
+here:
 
 ```python
 import sys, pypdfium2
@@ -280,6 +282,7 @@ What `status` looks for:
 - A `basalt.toml` that does not parse, an `embed.model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
 - Files that were skipped, with the reason, and files that produced no passages (empty ones, for example): listed, but they do not change the verdict, which stays `ready`.
 - Files whose YAML block could not be read: listed with a count, as `N with an unreadable YAML block: indexed without fields`. They are indexed, so they do not change the verdict either; their fields are simply missing from `--where`.
+- Commands in `[parse]` that you have not confirmed yet: `commands not confirmed, so files they read are left out of search`, fixed by `sync`. The verdict stays `ready`; the files they read wait for that confirmation (see [Other formats and scanned PDFs](#other-formats-and-scanned-pdfs)).
 
 `--json` prints the same content as one document, with `"version": 1`: `verdict` (`ready`, `out_of_date` or `broken`), `files`, `passages`, `pending`, `model` (`name` and `downloaded`), `index_bytes`, `models_bytes`, `last_sync` (seconds since 1970, or `null`), `skipped`, `empty_files` and `unreadable` (the number of files whose YAML block could not be read), and `problems`, each with its `verdict`, `message` and `fix`.
 
@@ -385,7 +388,10 @@ type = "local"                # where the files come from; only local for now
 respect_gitignore = false     # true also leaves out the files that .gitignore lists
 # watch = true                # false leaves this collection out of `watch` and `mcp`
 
-[parse]                       # no keys yet
+[parse]                       # commands for other formats and scans; see below
+# timeout_seconds = 120        # limit of each command run, in seconds (1 or more)
+# ocr = ["tesseract", "{input}", "stdout"]   # PDF pages with no text; {page} when present
+# [parse.commands]             # extension = [program, arguments...]; {input} is the file
 
 [chunk]
 max_passage_chars = 1600      # longest passage, in units of `unit`
