@@ -33,6 +33,8 @@ pub fn check_chunker(chunker: &dyn Chunker) {
     let markdown = Content::Text {
         markdown: true,
         text: "# Intro\n\nalpha\n\n## Part\n\nbeta\n".to_owned(),
+        fields: Vec::new(),
+        fields_ok: true,
     };
     let passages = chunker.chunk(&markdown, &roomy()).unwrap();
     assert!(!passages.is_empty());
@@ -43,6 +45,8 @@ pub fn check_chunker(chunker: &dyn Chunker) {
     let plain = Content::Text {
         markdown: false,
         text: "gamma\n\ndelta\n".to_owned(),
+        fields: Vec::new(),
+        fields_ok: true,
     };
     let passages = chunker.chunk(&plain, &roomy()).unwrap();
     assert!(passages.iter().any(|p| p.text.contains("gamma")));
@@ -57,6 +61,8 @@ pub fn check_chunker(chunker: &dyn Chunker) {
     let long = Content::Text {
         markdown: false,
         text: "one one one\n\ntwo two two\n\nthree three three\n".to_owned(),
+        fields: Vec::new(),
+        fields_ok: true,
     };
     assert!(chunker.chunk(&long, &small).unwrap().len() > 1);
 }

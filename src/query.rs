@@ -8,6 +8,7 @@ use crate::cache::{self, Cache, Lookup, QUERY};
 use crate::config;
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
+use crate::filter::{Field, Filter};
 use crate::index::sha256_hex;
 use crate::init::state_dir;
 use crate::pipeline;
@@ -42,6 +43,20 @@ pub fn query_in(
     limit: usize,
     embedder: Option<&mut dyn Embedder>,
 ) -> Result<Vec<Hit>> {
+    query_in_filtered(root, env, text, mode, &Filter::default(), limit, embedder)
+}
+
+/// Like [`query_in`], keeping only the passages that meet `filter` (`query --where`). The filter
+/// applies inside the store, before the limit, so a filtered search still returns `limit` hits.
+pub fn query_in_filtered(
+    root: &Path,
+    env: Option<&str>,
+    text: &str,
+    mode: Mode,
+    filter: &Filter,
+    limit: usize,
+    embedder: Option<&mut dyn Embedder>,
+) -> Result<Vec<Hit>> {
     if match_expression(text).is_none() {
         return Err(Error::EmptyQuery);
     }
@@ -62,8 +77,33 @@ pub fn query_in(
         text,
         vector.as_deref(),
         mode,
+        filter,
         limit,
     )
+}
+
+/// The fields of `filter` that no document of the index of `root` has, each once, in query order.
+/// A search on them gives no results, and the caller says so.
+pub fn missing_fields(root: &Path, env: Option<&str>, filter: &Filter) -> Result<Vec<String>> {
+    let names: Vec<&str> = filter
+        .conds
+        .iter()
+        .filter_map(|cond| match &cond.field {
+            Field::Doc(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let store = pipeline::open_existing(&state_dir(root, env))?;
+    let mut missing: Vec<String> = Vec::new();
+    for name in names {
+        if !store.field_exists(name)? && !missing.iter().any(|known| known == name) {
+            missing.push(name.to_owned());
+        }
+    }
+    Ok(missing)
 }
 
 /// The vector of a question: the cached one when this question was asked before with the same

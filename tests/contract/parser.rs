@@ -13,6 +13,8 @@ pub fn check_parser(parser: &dyn Parser) {
         Ok(Content::Text {
             markdown: true,
             text: "# A\n\nalpha\n".to_owned(),
+            fields: Vec::new(),
+            fields_ok: true,
         })
     );
     assert_eq!(
@@ -20,6 +22,8 @@ pub fn check_parser(parser: &dyn Parser) {
         Ok(Content::Text {
             markdown: false,
             text: "beta\n".to_owned(),
+            fields: Vec::new(),
+            fields_ok: true,
         })
     );
     assert_eq!(parser.parse("c.md", b"  \n"), Err("empty".to_owned()));

@@ -10,7 +10,7 @@ use basalt_rag::parse::{Documents, PARSE_VERSION_TEXT};
 use basalt_rag::pipeline;
 
 /// The version the golden text below was written for.
-const PINNED_TEXT_VERSION: u32 = 1;
+const PINNED_TEXT_VERSION: u32 = 2;
 
 fn documents(runner: &basalt_rag::pipeline::PdfRunner) -> Documents<'_> {
     Documents::new(Path::new("."), runner)
@@ -26,6 +26,8 @@ fn markdown_output_is_pinned_to_its_version() {
         Ok(Content::Text {
             markdown: true,
             text: "# Alpha\n\nBody text.\n".to_owned(),
+            fields: Vec::new(),
+            fields_ok: true,
         })
     );
     assert_eq!(parser.version("notes/a.md"), PINNED_TEXT_VERSION);
@@ -42,6 +44,8 @@ fn plain_text_output_is_pinned_to_its_version() {
         Ok(Content::Text {
             markdown: false,
             text: "Plain words.\n".to_owned(),
+            fields: Vec::new(),
+            fields_ok: true,
         })
     );
     assert_eq!(parser.version("notes/b.txt"), PINNED_TEXT_VERSION);

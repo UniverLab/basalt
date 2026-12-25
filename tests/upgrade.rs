@@ -142,8 +142,14 @@ fn an_older_index_is_upgraded_in_place_and_keeps_its_passages() {
         index.parent_ids(&[found[0].id]).expect("parent ids"),
         vec![None]
     );
+    // Before the next sync no file is known to have an unreadable block: the upgrade must not
+    // make status report every file as one.
+    assert_eq!(
+        basalt_rag::contract::Store::unreadable_count(&index).expect("count"),
+        0
+    );
     drop(index);
-    assert_eq!(stored_version(dir.path()), "4");
+    assert_eq!(stored_version(dir.path()), "5");
 }
 
 #[test]
@@ -153,7 +159,7 @@ fn sync_rebuilds_an_older_index_that_cannot_be_upgraded() {
     let report = sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
     assert!(report.rebuilt);
     assert_eq!(report.passages, 1);
-    assert_eq!(stored_version(dir.path()), "4");
+    assert_eq!(stored_version(dir.path()), "5");
     let found = Index::open_existing(dir.path())
         .expect("index exists")
         .search("lathe", 5)
@@ -180,7 +186,7 @@ fn a_newer_index_is_refused_by_every_command_and_left_untouched() {
     Connection::open(index_path(dir.path()))
         .expect("index file opens")
         .execute(
-            "UPDATE meta SET value = '5' WHERE key = 'schema_version'",
+            "UPDATE meta SET value = '6' WHERE key = 'schema_version'",
             [],
         )
         .expect("version changed");

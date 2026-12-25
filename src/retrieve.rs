@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::chunk::Passage;
 use crate::contract::{Found, Location, Retriever, Store};
 use crate::error::{Error, Result};
+use crate::filter::Filter;
 use crate::fuse::{rrf, rrf_weighted, RRF_K};
 use crate::query::{Hit, Mode, Ranks};
 
@@ -38,12 +39,13 @@ impl Retriever for HybridRetriever {
         text: &str,
         vector: Option<&[f32]>,
         mode: Mode,
+        filter: &Filter,
         limit: usize,
     ) -> Result<Vec<Hit>> {
         let words = if mode == Mode::Meaning {
             Vec::new()
         } else {
-            store.search_words(text, CANDIDATES)?
+            store.search_words(text, filter, CANDIDATES)?
         };
         let meaning = if mode == Mode::Words {
             Vec::new()
@@ -53,7 +55,7 @@ impl Retriever for HybridRetriever {
                     "this search needs the embedding model, which was not loaded".to_owned(),
                 )
             })?;
-            store.search_vector(vector, CANDIDATES)?
+            store.search_vector(vector, filter, CANDIDATES)?
         };
         let fused = match mode {
             Mode::Words => rrf(std::slice::from_ref(&words), RRF_K),

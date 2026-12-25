@@ -174,6 +174,7 @@ fn search_params(question: &str, names: Option<Vec<String>>, limit: Option<usize
         question: question.to_owned(),
         collections: names,
         limit,
+        filter: None,
     }
 }
 
@@ -404,4 +405,29 @@ fn search_takes_mode_and_top_k_from_basalt_toml() {
         results[0]["found_by"], "words",
         "the mode of the file is the search: {found}"
     );
+}
+
+#[test]
+fn a_where_condition_narrows_the_search_and_a_field_no_document_has_is_named() {
+    let home = TempDir::new().expect("home");
+    let notes = vec![
+        "---\nstatus: open\n---\n\ngearbox oil open\n".to_owned(),
+        "---\nstatus: closed\n---\n\ngearbox oil closed\n".to_owned(),
+    ];
+    let registry = registry_with(home.path(), &[("papers", notes)]);
+    let mut source = Fake(None);
+    let mut params = search_params("gearbox oil", None, None);
+    params.filter = Some("status = \"open\"".to_owned());
+    let document = tools::search(&mut source, &registry, home.path(), &params).expect("search");
+    let results = document["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1);
+    assert!(results[0]["text"].as_str().expect("text").contains("open"));
+
+    params.filter = Some("meta.colour = \"red\"".to_owned());
+    let document = tools::search(&mut source, &registry, home.path(), &params).expect("search");
+    assert!(document["results"].as_array().expect("results").is_empty());
+    assert!(document["notice"]
+        .as_str()
+        .expect("notice")
+        .contains("`colour`"));
 }

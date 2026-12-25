@@ -14,6 +14,7 @@ use std::fs;
 use basalt_rag::chunk::Passage;
 use basalt_rag::contract::Store as _;
 use basalt_rag::embed::DIMENSIONS;
+use basalt_rag::filter::Filter;
 use basalt_rag::index::{index_path, sha256_hex, Commit, Entry, FileRecord, Index};
 use basalt_rag::migrate::Layout;
 use basalt_rag::Error;
@@ -224,6 +225,7 @@ fn empty_files_lists_read_files_without_passages_and_the_chunking_is_stored() {
         mtime_ns: 1,
         sha256: String::new(),
         skipped: skipped.map(str::to_owned),
+        fields_ok: true,
     };
     index
         .commit(&Commit {
@@ -235,6 +237,7 @@ fn empty_files_lists_read_files_without_passages_and_the_chunking_is_stored() {
                 record("blank.md", None),
                 record("scan.pdf", Some("scanned: no text layer")),
             ],
+            fields: Vec::new(),
             model: "model-x".to_owned(),
             chunking: "max_passage_chars=1600;overlap_chars=200".to_owned(),
         })
@@ -298,12 +301,15 @@ fn parents_link_their_passages_and_passages_without_one_have_none() {
             ],
             parents: vec![(whole, vec![0, 1])],
             files: Vec::new(),
+            fields: Vec::new(),
             model: "model-x".to_owned(),
             chunking: "max_passage_chars=1600;overlap_chars=200;parent=true".to_owned(),
         })
         .expect("commit");
 
-    let ids = index.search_words("part", 10).expect("search");
+    let ids = index
+        .search_words("part", &Filter::default(), 10)
+        .expect("search");
     let parents = index.parent_ids(&ids).expect("parent ids");
     assert_eq!(parents.len(), 2);
     assert!(parents.iter().all(Option::is_some));
@@ -318,7 +324,9 @@ fn parents_link_their_passages_and_passages_without_one_have_none() {
         ),
         (1, 5)
     );
-    let lone_id = index.search_words("alone", 10).expect("search")[0];
+    let lone_id = index
+        .search_words("alone", &Filter::default(), 10)
+        .expect("search")[0];
     assert_eq!(
         index.parent_ids(&[lone_id]).expect("parent ids"),
         vec![None]

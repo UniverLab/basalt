@@ -150,6 +150,21 @@ Each result shows its file (relative to the collection), its heading path, its l
 
 Meaning and hybrid search need the model that `sync` used. A query that has to sync changed files loads the model too, and downloads it if it is missing. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `embed.model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
+`--where` searches only the passages that meet its conditions, joined by `and`. The filter applies inside the index, before the limit, so the results are still `--limit` passages:
+
+```bash
+basalt-rag query "torque" --where 'path ~ "notes/**" and modified >= 2026-01-01'
+basalt-rag query "torque" --where 'status = "open" and tags has "wheels"'
+```
+
+- `path = "notes/a.md"` or `path ~ "notes/**"`: the path relative to the collection. In a `~` pattern `*` stops at a `/` and `**` does not.
+- `ext = md`: the extension, without the dot.
+- `modified >= DATE` and `modified <= DATE`: the file's modification time. A plain date covers the whole day, in UTC; RFC 3339 gives an instant, for example `2026-01-31T09:00:00+01:00`. For a file of a remote source it is the date the service gives.
+- Any other name is a field of the document, read from the YAML block at the top of a Markdown file (between two `---` lines). `=`, `!=`, `>=` and `<=` compare with a value of the same type: text (in quotes, or a bare word), a number, a date, or `true`/`false`. A document without the field never matches. `has` matches a list when one element is equal. Use `meta.NAME` for a field named like a built-in, such as `meta.path`.
+- There is no `or` and no parenthesis. A condition that cannot be read is refused with its column and an example, and exit code `1`.
+
+A file whose block cannot be read is indexed without fields. A field no document has gives no results, and the output names it: a line on stderr, a `missing_fields` list in `--json` (each item with its `collection` and `field`), and the `notice` of the MCP `search`. The index format is version 5: an index from an older Basalt is upgraded, and its files are read again by the next `sync`.
+
 With `--json`, the output is one document:
 
 ```json
@@ -164,7 +179,7 @@ For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `
 
 `found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
 
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `bad_limit`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`, `eval`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
+Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `bad_limit`, `bad_filter`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`, `eval`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
 
 Exit codes: `0` success, `1` error, `2` wrong usage.
 
@@ -196,8 +211,9 @@ What `status` looks for:
 - An index made by a newer version of Basalt: `broken`, fixed by updating `basalt-rag`. The index is readable, so it is not the "cannot be read" case below; it is left untouched.
 - A `basalt.toml` that does not parse, an `embed.model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
 - Files that were skipped, with the reason, and files that produced no passages (empty ones, for example): listed, but they do not change the verdict, which stays `ready`.
+- Files whose YAML block could not be read: listed with a count, as `N with an unreadable YAML block: indexed without fields`. They are indexed, so they do not change the verdict either; their fields are simply missing from `--where`.
 
-`--json` prints the same content as one document, with `"version": 1`: `verdict` (`ready`, `out_of_date` or `broken`), `files`, `passages`, `pending`, `model` (`name` and `downloaded`), `index_bytes`, `models_bytes`, `last_sync` (seconds since 1970, or `null`), `skipped` and `empty_files`, and `problems`, each with its `verdict`, `message` and `fix`.
+`--json` prints the same content as one document, with `"version": 1`: `verdict` (`ready`, `out_of_date` or `broken`), `files`, `passages`, `pending`, `model` (`name` and `downloaded`), `index_bytes`, `models_bytes`, `last_sync` (seconds since 1970, or `null`), `skipped`, `empty_files` and `unreadable` (the number of files whose YAML block could not be read), and `problems`, each with its `verdict`, `message` and `fix`.
 
 `status` exits with `1` only when the collection is broken, and with `0` when it is ready or out of date. It never changes the index or the folder, and never downloads anything, so it works offline. If the folder is not a collection, it fails as the other commands do.
 
@@ -207,6 +223,12 @@ What `status` looks for:
 
 ```json
 {"query": "how often do I check the balance", "expected_sources": [{"path": "notes/scale.md", "heading": "Calibration"}]}
+```
+
+A question may also take `where`, the same conditions as `query --where` (see [Search](#search)). Only the passages that meet them are searched for that question, so the expected sources must be among them:
+
+```json
+{"query": "how often do I check the balance", "where": "status = \"open\"", "expected_sources": [{"path": "notes/scale.md", "heading": "Calibration"}]}
 ```
 
 `expected_sources` lists the places that should answer the question: `path` is relative to the collection, and `heading` (text the heading path must contain) or `page` (for a PDF) narrow it. A passage counts as found when it is in that file and matches the heading or page that is named. With `[chunk] parent = true` a parent counts when it covers that file and the heading or page named, so a passage found inside it is enough.
@@ -261,8 +283,8 @@ The printed text is the only thing written; Basalt does not change a client's fi
 
 The server has three tools:
 
-- `collections` lists the registered collections, with their files, passages and last sync.
-- `search` takes a `question`, optional `collections` (names from `collections`) and an optional `limit` from 1 to 10 (default: the `top_k` of `[retrieve]` in `basalt.toml`, 5 when it does not set one, and never more than 10). Its `mode` is the `mode` of `[retrieve]`, as `query` uses it. It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
+- `collections` lists the registered collections, with their files, passages and last sync. Each one also lists `fields`: the fields of its documents, each with its `name`, its `kind` (`text`, `num`, `bool` or `time`, the kind of its values; a list field gives the kind of its elements), up to 10 `values` (most frequent first, ties alphabetical) and `more`, which is true when there are more values than those ten. An agent reads them to write a `where` for `search`.
+- `search` takes a `question`, optional `collections` (names from `collections`), an optional `where` (the same conditions as `query --where`, joined by `and`, for example `status = "open"`; left out, every passage is searched) and an optional `limit` from 1 to 10 (default: the `top_k` of `[retrieve]` in `basalt.toml`, 5 when it does not set one, and never more than 10). Its `mode` is the `mode` of `[retrieve]`, as `query` uses it. It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
 - `sync` takes a `collection` and brings its index up to date.
 
 The tools never create, forget or reconfigure a collection, and they read only what is indexed. Passage text is quoted document text, and the notice says so: an agent treats it as content, not as instructions. An answer holds at most 10 passages, each cut to 1600 characters, and at most 12000 bytes of passages in all; passages past that are left out from the lowest rank and counted in `omitted`. The embedding model is loaded by the first search of a server and stays loaded while the server runs.

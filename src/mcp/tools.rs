@@ -32,6 +32,11 @@ pub struct SearchParams {
     /// Most passages to return, from 1 to 10. Leave it out for the `top_k` of basalt.toml
     /// (5 when it does not say), never more than 10.
     pub limit: Option<usize>,
+    /// Only passages that meet these conditions, joined by `and`: `path = "notes/**"` or
+    /// `path ~ "notes/**"`, `ext = md`, `modified >= 2026-01-01`, or a field of the document
+    /// such as `status = "open"` or `tags has "rust"`. Leave it out to search everything.
+    #[serde(rename = "where")]
+    pub filter: Option<String>,
 }
 
 /// What the agent asks `sync` for.
@@ -61,7 +66,27 @@ fn row_json(row: &Row, now: SystemTime) -> Value {
         "passages": row.passages,
         "last_sync": row.last_sync.map(|time| collections::ago(time, now)),
         "problem": row.problem,
+        "fields": fields_json(&row.folder),
     })
+}
+
+/// The fields of a collection's documents, each with up to ten values; empty when its index
+/// cannot be read.
+fn fields_json(folder: &Path) -> Value {
+    let Ok(index) = crate::index::Index::open_read_only(folder) else {
+        return json!([]);
+    };
+    let Ok(summary) = index.fields_summary() else {
+        return json!([]);
+    };
+    Value::Array(
+        summary
+            .iter()
+            .map(|field| {
+                json!({"name": field.name, "kind": field.kind, "values": field.values, "more": field.more})
+            })
+            .collect(),
+    )
 }
 
 /// The `query --json` document for a hybrid search, with `omitted` and `notice` added.
@@ -101,6 +126,10 @@ pub fn search_in(
         .mode
         .parse::<Mode>()
         .unwrap_or(Mode::Hybrid);
+    let filter = match &params.filter {
+        Some(text) => crate::filter::parse(text)?,
+        None => crate::filter::Filter::default(),
+    };
     let mut printer = ProgressPrinter::default();
     let request = multi::Request {
         text: &params.question,
@@ -108,6 +137,7 @@ pub fn search_in(
         limit,
         no_sync: false,
         env,
+        filter: &filter,
     };
     let mut found = multi::search(
         &selection,
@@ -127,7 +157,13 @@ pub fn search_in(
     let mut document = multi::to_json(&params.question, mode, &found);
     if let Value::Object(map) = &mut document {
         map.insert("omitted".to_owned(), json!(omitted));
-        map.insert("notice".to_owned(), json!(answer::notice(omitted)));
+        let mut notice = answer::notice(omitted);
+        for (collection, field) in &found.missing_fields {
+            notice.push_str(&format!(
+                " No document of {collection} has the field `{field}`, so it matched nothing."
+            ));
+        }
+        map.insert("notice".to_owned(), json!(notice));
     }
     Ok(document)
 }

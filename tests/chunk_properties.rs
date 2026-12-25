@@ -119,6 +119,8 @@ fn every_strategy_keeps_all_words_in_order_and_respects_the_limit() {
                 let content = Content::Text {
                     markdown: true,
                     text: text.clone(),
+                    fields: Vec::new(),
+                    fields_ok: true,
                 };
                 let passages = Splitter.chunk(&content, &settings).unwrap();
                 assert!(passages
@@ -144,6 +146,8 @@ fn the_same_input_gives_the_same_passages() {
         let content = Content::Text {
             markdown: true,
             text: text.clone(),
+            fields: Vec::new(),
+            fields_ok: true,
         };
         let first = Splitter.chunk(&content, &settings).unwrap();
         let second = Splitter.chunk(&content, &settings).unwrap();

@@ -8,10 +8,11 @@ use serde_json::{json, Value};
 use crate::config::{self, Config};
 use crate::embed::EmbedderSource;
 use crate::error::{Error, Result};
+use crate::filter::Filter;
 use crate::freshness::{refresh_in, Freshness};
 use crate::fuse::{rrf, RRF_K};
 use crate::init::state_dir;
-use crate::query::{self, hit_json, query_in, verify_model_in, Hit, Mode, JSON_VERSION};
+use crate::query::{self, hit_json, query_in_filtered, verify_model_in, Hit, Mode, JSON_VERSION};
 use crate::Progress;
 
 /// The settings a search takes its defaults from: those of the first selected collection whose
@@ -49,6 +50,8 @@ pub struct Answer {
     pub hits: Vec<CollectionHit>,
     pub problems: Vec<Problem>,
     pub freshness: Vec<(String, Freshness)>,
+    /// `(collection, field)`: a field of `--where` that no document of the collection has.
+    pub missing_fields: Vec<(String, String)>,
 }
 
 impl Answer {
@@ -68,6 +71,8 @@ pub struct Request<'a> {
     pub limit: usize,
     pub no_sync: bool,
     pub env: Option<&'a str>,
+    /// The conditions of `query --where`; empty keeps every passage.
+    pub filter: &'a Filter,
 }
 
 /// Searches each `(name, folder)` of `selection` and merges the results by reciprocal rank
@@ -90,8 +95,11 @@ pub fn search(
     let mut groups: Vec<Vec<CollectionHit>> = Vec::new();
     for (name, folder) in selection {
         match search_one(folder, request, progress, source) {
-            Ok((hits, fresh)) => {
+            Ok((hits, fresh, missing)) => {
                 answer.freshness.push((name.clone(), fresh));
+                answer
+                    .missing_fields
+                    .extend(missing.into_iter().map(|field| (name.clone(), field)));
                 groups.push(
                     hits.into_iter()
                         .map(|hit| CollectionHit {
@@ -114,7 +122,7 @@ fn search_one(
     request: &Request,
     progress: &mut dyn FnMut(Progress),
     source: &mut dyn EmbedderSource,
-) -> Result<(Vec<Hit>, Freshness)> {
+) -> Result<(Vec<Hit>, Freshness, Vec<String>)> {
     if !root.is_dir() {
         return Err(Error::Io {
             path: root.to_path_buf(),
@@ -125,14 +133,15 @@ fn search_one(
     let fresh = refresh_in(root, env, progress, request.no_sync, source)?;
     let (text, mode, limit) = (request.text, request.mode, request.limit);
     let hits = if mode == Mode::Words {
-        query_in(root, env, text, mode, limit, None)?
+        query_in_filtered(root, env, text, mode, request.filter, limit, None)?
     } else {
         let embed = config::load_env(root, env)?.embed;
         verify_model_in(&embed, &state_dir(root, env))?;
         let embedder = source.embedder(root, &embed, progress)?;
-        query_in(root, env, text, mode, limit, Some(embedder))?
+        query_in_filtered(root, env, text, mode, request.filter, limit, Some(embedder))?
     };
-    Ok((hits, fresh))
+    let missing = query::missing_fields(root, env, request.filter)?;
+    Ok((hits, fresh, missing))
 }
 
 /// Why a collection could not answer, as a problem with a code and a next step.
@@ -188,6 +197,9 @@ pub fn to_json(text: &str, mode: Mode, answer: &Answer) -> Value {
         "pending_files": answer.pending(),
         "results": answer.hits.iter().map(collection_hit_json).collect::<Vec<_>>(),
         "problems": answer.problems.iter().map(problem_json).collect::<Vec<_>>(),
+        "missing_fields": answer.missing_fields.iter()
+            .map(|(collection, field)| json!({"collection": collection, "field": field}))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -290,8 +302,10 @@ mod tests {
                     ..Freshness::default()
                 },
             )],
+            missing_fields: vec![("papers".to_owned(), "status".to_owned())],
         };
         let value = to_json("gearbox", Mode::Words, &answer);
+        assert_eq!(value["missing_fields"][0]["field"], "status");
         assert_eq!(value["version"], JSON_VERSION);
         assert_eq!(value["pending_files"], 3);
         assert_eq!(value["results"][0]["collection"], "papers");

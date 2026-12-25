@@ -89,6 +89,31 @@ fn a_unique_word_question_is_found_first_by_words() {
 }
 
 #[test]
+fn a_question_with_where_is_searched_only_where_it_allows() {
+    let dir = synced();
+    // The answer is in notes/lathe.md, but the question only allows other/**: nothing is found.
+    let qa = "{\"query\": \"spindle slips\", \"where\": \"path ~ \\\"other/**\\\"\", \
+              \"expected_sources\": [{\"path\": \"notes/lathe.md\"}]}\n";
+    let report = eval::run(dir.path(), qa, 5, &mut FakeEmbedder::new()).expect("eval");
+    assert_eq!(report.answered, 1);
+    assert!(
+        report.modes[0].recall.abs() < 1e-12,
+        "{}",
+        report.modes[0].recall
+    );
+}
+
+#[test]
+fn a_where_that_cannot_be_read_is_refused_by_eval() {
+    let dir = synced();
+    let qa = "{\"query\": \"ok\", \"where\": \"a\\\"b = 1\", \"expected_sources\": []}\n";
+    let Err(err) = eval::run(dir.path(), qa, 5, &mut FakeEmbedder::new()) else {
+        panic!("a bad condition must fail");
+    };
+    assert!(matches!(err, Error::BadFilter { .. }), "{err:?}");
+}
+
+#[test]
 fn eval_changes_nothing_and_says_when_files_are_pending() {
     let dir = synced();
     let before = fs::read(index_path(dir.path())).expect("index bytes");

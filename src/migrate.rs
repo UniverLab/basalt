@@ -39,6 +39,7 @@ pub fn step_sql(version: u32) -> Option<&'static str> {
     match version {
         2 => Some(V2_TO_V3),
         3 => Some(V3_TO_V4),
+        4 => Some(V4_TO_V5),
         _ => None,
     }
 }
@@ -60,6 +61,22 @@ INSERT INTO passages_v3 (rowid, file, heading_path, start_line, end_line, text, 
     SELECT rowid, file, heading_path, start_line, end_line, text, text_hash FROM passages;
 DROP TABLE passages;
 ALTER TABLE passages_v3 RENAME TO passages;";
+
+/// Version 4 to 5: the fields of the YAML block are stored in their own table, and a file
+/// records whether its block could be read. Every file's record is marked as changed and its
+/// hash cleared, so the next sync reads each file again and fills the table. Until then the
+/// files count as readable: `fields_ok` starts at 1, so `status` does not report them.
+const V4_TO_V5: &str = "CREATE TABLE IF NOT EXISTS fields (
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    is_list INTEGER NOT NULL,
+    text TEXT,
+    num
+);
+CREATE INDEX IF NOT EXISTS fields_by_name ON fields (name, kind, file);
+ALTER TABLE files ADD COLUMN fields_ok INTEGER NOT NULL DEFAULT 1;
+UPDATE files SET mtime_ns = -1, sha256 = '';";
 
 /// Version 3 to 4: passages gain the context column and the link to their parent, and the
 /// parents table is created. The passage rows are copied with their rowids, so their vectors

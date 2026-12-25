@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::chunk::Passage;
 use crate::error::Result;
+use crate::filter::Filter;
+use crate::frontmatter::Field;
 use crate::migrate::Layout;
 use crate::plan::Limits;
 
@@ -45,10 +47,19 @@ pub trait Source {
 }
 
 /// The text of one file, as a [`Parser`] gives it to a [`Chunker`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Content {
     /// Markdown or plain text. `markdown` says which splitting rules apply.
-    Text { markdown: bool, text: String },
+    /// `fields` are the YAML block's fields; `fields_ok` is false when the block could not be
+    /// read, and the file is then indexed without fields.
+    Text {
+        markdown: bool,
+        text: String,
+        #[serde(default)]
+        fields: Vec<Field>,
+        #[serde(default)]
+        fields_ok: bool,
+    },
     /// A PDF's paragraphs, each with the page it starts on, the first page being 1.
     Pages(Vec<(usize, String)>),
 }
@@ -152,9 +163,9 @@ pub trait Store {
     fn files(&self) -> Result<Vec<FileRecord>>;
     /// Ids of the passages matching the words of `text`, best match first, at most `limit`.
     /// Empty when the text has no words.
-    fn search_words(&self, text: &str, limit: usize) -> Result<Vec<i64>>;
+    fn search_words(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<i64>>;
     /// Ids of the passages whose vectors are nearest to `vector`, nearest first, at most `limit`.
-    fn search_vector(&self, vector: &[f32], limit: usize) -> Result<Vec<i64>>;
+    fn search_vector(&self, vector: &[f32], filter: &Filter, limit: usize) -> Result<Vec<i64>>;
     /// The passages with these ids, in the order given.
     fn passages(&self, ids: &[i64]) -> Result<Vec<Found>>;
     /// The parents with these ids, in the order given. Empty for an index without parents.
@@ -176,6 +187,22 @@ pub trait Store {
     fn layout(&self) -> Result<Layout>;
     /// Paths of the files that were read without a skip reason but produced no passages, sorted.
     fn empty_files(&self) -> Result<Vec<String>>;
+    /// Every field name the documents have, with its kind and its most frequent values.
+    fn fields_summary(&self) -> Result<Vec<FieldSummary>>;
+    /// Whether any document has a field with this name.
+    fn field_exists(&self, name: &str) -> Result<bool>;
+    /// How many files have a YAML block that could not be read.
+    fn unreadable_count(&self) -> Result<usize>;
+}
+
+/// One field of the collection, as `collections` lists it: its kind, and up to ten of its
+/// values, most frequent first (ties alphabetical). `more` says there are others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSummary {
+    pub name: String,
+    pub kind: String,
+    pub values: Vec<String>,
+    pub more: bool,
 }
 
 /// Ranks passages for a question. Fusing the searches it runs is its job alone.
@@ -188,6 +215,7 @@ pub trait Retriever {
         text: &str,
         vector: Option<&[f32]>,
         mode: Mode,
+        filter: &Filter,
         limit: usize,
     ) -> Result<Vec<Hit>>;
 }
@@ -241,6 +269,8 @@ pub struct FileRecord {
     pub sha256: String,
     /// Why the file has no passages, when it was read and skipped.
     pub skipped: Option<String>,
+    /// False when the file's YAML block could not be read: its passages have no fields.
+    pub fields_ok: bool,
 }
 
 /// One sync's writes, applied in a single transaction by [`Store::apply`].
@@ -255,6 +285,9 @@ pub struct Commit {
     pub parents: Vec<(Entry, Vec<usize>)>,
     /// Records written after the passages.
     pub files: Vec<FileRecord>,
+    /// The fields of each file whose passages are written, by path; a file with none is listed
+    /// with an empty list.
+    pub fields: Vec<(String, Vec<Field>)>,
     /// Model that made the vectors; recorded in the index.
     pub model: String,
     /// Passage settings the passages were split with; recorded in the index.

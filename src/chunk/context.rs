@@ -52,7 +52,7 @@ fn join(title: &str, headings: &[&str]) -> String {
 #[must_use]
 pub fn title_of(content: &Content, path: &str) -> String {
     match content {
-        Content::Text { text, markdown } => title(text, *markdown, path),
+        Content::Text { text, markdown, .. } => title(text, *markdown, path),
         Content::Pages(_) => title("", false, path),
     }
 }

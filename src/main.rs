@@ -154,6 +154,10 @@ enum Command {
         /// Answer from the index as it is, without checking for changed files first
         #[arg(long)]
         no_sync: bool,
+        /// Only passages that meet these conditions, joined by `and`: path = or ~ a glob,
+        /// ext =, modified >= or <= a date, or a field of the document (=, !=, >=, <=, has)
+        #[arg(long = "where", value_name = "CONDITIONS")]
+        filter: Option<String>,
         /// Collections to search, by name, separated by commas (for example papers,notes)
         #[arg(
             long = "in",
@@ -231,6 +235,7 @@ struct Search {
     limit: Option<usize>,
     mode: Option<Mode>,
     no_sync: bool,
+    filter: Option<String>,
     names: Vec<String>,
     all: bool,
     env: Option<String>,
@@ -299,6 +304,7 @@ fn run(command: Command) -> Result<ExitCode> {
             limit,
             mode,
             no_sync,
+            filter,
             names,
             all,
             env,
@@ -308,6 +314,7 @@ fn run(command: Command) -> Result<ExitCode> {
             limit,
             mode,
             no_sync,
+            filter,
             names,
             all,
             env,
@@ -497,12 +504,17 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
             .parse::<Mode>()
             .unwrap_or(Mode::Hybrid),
     };
+    let filter = match &search.filter {
+        Some(text) => basalt_rag::filter::parse(text)?,
+        None => basalt_rag::filter::Filter::default(),
+    };
     let request = multi::Request {
         text: &search.text,
         mode,
         limit: search.limit.unwrap_or(settings.retrieve.top_k),
         no_sync: search.no_sync,
         env: search.env.as_deref(),
+        filter: &filter,
     };
     let printer = RefCell::new(ProgressPrinter::default());
     let answer = multi::search(
@@ -529,6 +541,9 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
         }
     } else if !failed {
         print_hits(&answer.hits, &search.text);
+    }
+    for (collection, field) in &answer.missing_fields {
+        eprintln!("basalt-rag: {collection}: no document has the field `{field}`, so no passage matches it");
     }
     Ok(if failed {
         ExitCode::from(1)

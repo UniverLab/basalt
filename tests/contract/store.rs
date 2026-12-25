@@ -3,6 +3,8 @@
 use basalt_rag::chunk::Passage;
 use basalt_rag::contract::{Counts, Store};
 use basalt_rag::embed::DIMENSIONS;
+use basalt_rag::filter::{self, Filter, Value};
+use basalt_rag::frontmatter::Field;
 use basalt_rag::index::{sha256_hex, Commit, Entry, FileRecord, Index};
 use basalt_rag::migrate::Layout;
 use tempfile::TempDir;
@@ -19,6 +21,11 @@ pub fn unit(axis: usize) -> Vec<f32> {
 
 /// Stores one file with one passage `text`, whose vector points along `axis`.
 pub fn fill(store: &mut dyn Store, file: &str, text: &str, axis: usize) {
+    fill_with(store, file, text, axis, Vec::new());
+}
+
+/// Like [`fill`], with the fields of the file's YAML block.
+pub fn fill_with(store: &mut dyn Store, file: &str, text: &str, axis: usize, fields: Vec<Field>) {
     let hash = sha256_hex(text.as_bytes());
     store
         .store_vectors(MODEL, &[(hash.as_str(), unit(axis).as_slice())])
@@ -41,6 +48,7 @@ pub fn fill(store: &mut dyn Store, file: &str, text: &str, axis: usize) {
         mtime_ns: 1,
         sha256: sha256_hex(file.as_bytes()),
         skipped: None,
+        fields_ok: true,
     };
     store
         .apply(&Commit {
@@ -48,10 +56,87 @@ pub fn fill(store: &mut dyn Store, file: &str, text: &str, axis: usize) {
             drop_files: vec![file.to_owned()],
             passages: vec![(entry, hash)],
             files: vec![record],
+            fields: vec![(file.to_owned(), fields)],
             model: MODEL.to_owned(),
             chunking: "contract".to_owned(),
         })
         .unwrap();
+}
+
+fn field(name: &str, values: Vec<Value>) -> Field {
+    Field {
+        name: name.to_owned(),
+        list: values.len() > 1,
+        values,
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_owned())
+}
+
+/// Every operator of `--where`, on both searches: the words search and the meaning search give
+/// the same files, and a field that no document has gives none.
+pub fn check_filters(store: &mut dyn Store) {
+    fill_with(
+        store,
+        "f1.md",
+        "omega one",
+        2,
+        vec![
+            field("status", vec![text("open")]),
+            field("count", vec![Value::Num(3.0)]),
+            field("tags", vec![text("rust"), text("notes")]),
+            field("done", vec![Value::Bool(true)]),
+        ],
+    );
+    fill_with(
+        store,
+        "f2.md",
+        "omega two",
+        3,
+        vec![
+            field("status", vec![text("closed")]),
+            field("count", vec![Value::Num(10.0)]),
+            field("done", vec![Value::Bool(false)]),
+        ],
+    );
+    fill(store, "f3.md", "omega three", 4);
+    let cases: [(&str, &[&str]); 13] = [
+        ("path = \"f1.md\"", &["f1.md"]),
+        ("path ~ \"f*.md\"", &["f1.md", "f2.md", "f3.md"]),
+        (
+            "ext = md and path ~ \"f*.md\"",
+            &["f1.md", "f2.md", "f3.md"],
+        ),
+        ("status = \"open\"", &["f1.md"]),
+        ("status != \"open\"", &["f2.md"]),
+        ("count >= 5", &["f2.md"]),
+        ("count <= 3", &["f1.md"]),
+        ("count != 3", &["f2.md"]),
+        ("done = true", &["f1.md"]),
+        ("tags has \"rust\"", &["f1.md"]),
+        ("tags = \"rust\"", &[]),
+        ("meta.missing = \"x\"", &[]),
+        ("status = \"open\" and count <= 3", &["f1.md"]),
+    ];
+    for (where_text, expected) in cases {
+        let filter: Filter = filter::parse(where_text).expect("the condition parses");
+        let words = store.search_words("omega", &filter, 10).unwrap();
+        let meaning = store.search_vector(&unit(0), &filter, 10).unwrap();
+        for ids in [words, meaning] {
+            let mut files: Vec<String> = store
+                .passages(&ids)
+                .unwrap()
+                .into_iter()
+                .map(|found| found.entry.file)
+                .collect();
+            files.sort();
+            assert_eq!(files, expected, "{where_text}");
+        }
+    }
+    assert!(store.field_exists("status").unwrap());
+    assert!(!store.field_exists("missing").unwrap());
 }
 
 /// Runs the `Store` contract against `store`, which must start empty.
@@ -59,8 +144,14 @@ pub fn check_store(store: &mut dyn Store) {
     assert_eq!(store.counts().unwrap(), Counts::default());
     assert!(store.files().unwrap().is_empty());
     assert_eq!(store.meta_get("missing").unwrap(), None);
-    assert!(store.search_words("alpha", 10).unwrap().is_empty());
-    assert!(store.search_words("   ", 10).unwrap().is_empty());
+    assert!(store
+        .search_words("alpha", &Filter::default(), 10)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .search_words("   ", &Filter::default(), 10)
+        .unwrap()
+        .is_empty());
 
     fill(store, "a.md", "alpha beta", 0);
     fill(store, "b.md", "gamma delta", 1);
@@ -79,11 +170,13 @@ pub fn check_store(store: &mut dyn Store) {
         .collect();
     assert_eq!(paths, ["a.md", "b.md"]);
 
-    let words = store.search_words("alpha", 10).unwrap();
+    let words = store.search_words("alpha", &Filter::default(), 10).unwrap();
     assert_eq!(words.len(), 1, "one passage has the word alpha");
     assert_eq!(store.passages(&words).unwrap()[0].entry.file, "a.md");
 
-    let nearest = store.search_vector(&unit(1), 1).unwrap();
+    let nearest = store
+        .search_vector(&unit(1), &Filter::default(), 1)
+        .unwrap();
     assert_eq!(nearest.len(), 1);
     assert_eq!(store.passages(&nearest).unwrap()[0].entry.file, "b.md");
 
@@ -102,11 +195,15 @@ pub fn check_store(store: &mut dyn Store) {
             drop_files: vec!["a.md".to_owned()],
             passages: Vec::new(),
             files: Vec::new(),
+            fields: Vec::new(),
             model: MODEL.to_owned(),
             chunking: "contract".to_owned(),
         })
         .unwrap();
-    assert!(store.search_words("alpha", 10).unwrap().is_empty());
+    assert!(store
+        .search_words("alpha", &Filter::default(), 10)
+        .unwrap()
+        .is_empty());
     assert_eq!(store.counts().unwrap().passages, 1);
 
     // A fresh store has the layout this build writes.
@@ -123,12 +220,15 @@ pub fn check_store(store: &mut dyn Store) {
                 file_record("empty.md", None),
                 file_record("skip.pdf", Some("scanned: no text layer")),
             ],
+            fields: Vec::new(),
             model: MODEL.to_owned(),
             chunking: "contract".to_owned(),
         })
         .unwrap();
     assert_eq!(store.empty_files().unwrap(), ["empty.md"]);
     assert_eq!(store.counts().unwrap().files, 3);
+
+    check_filters(store);
 }
 
 /// A file record for `path` with no content; `skipped` gives the reason it was skipped.
@@ -139,6 +239,7 @@ fn file_record(path: &str, skipped: Option<&str>) -> FileRecord {
         mtime_ns: 1,
         sha256: sha256_hex(path.as_bytes()),
         skipped: skipped.map(str::to_owned),
+        fields_ok: true,
     }
 }
 

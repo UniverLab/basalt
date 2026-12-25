@@ -1,6 +1,7 @@
 //! The `Retriever` contract suite.
 
 use basalt_rag::contract::{Retriever, Store};
+use basalt_rag::filter::Filter;
 use basalt_rag::index::Index;
 use basalt_rag::query::{Hit, Mode};
 use basalt_rag::retrieve::HybridRetriever;
@@ -12,13 +13,20 @@ use crate::store::{fill, unit};
 /// axis 0) and `b.md` (words "gamma", vector axis 1).
 pub fn check_retriever(retriever: &dyn Retriever, store: &dyn Store) {
     let words = retriever
-        .retrieve(store, "alpha", None, Mode::Words, 10)
+        .retrieve(store, "alpha", None, Mode::Words, &Filter::default(), 10)
         .unwrap();
     assert_files(&words, &["a.md"]);
     assert_eq!(words[0].found_by, Mode::Words);
 
     let meaning = retriever
-        .retrieve(store, "", Some(&unit(1)), Mode::Meaning, 10)
+        .retrieve(
+            store,
+            "",
+            Some(&unit(1)),
+            Mode::Meaning,
+            &Filter::default(),
+            10,
+        )
         .unwrap();
     assert_eq!(
         meaning[0].entry.file, "b.md",
@@ -27,7 +35,14 @@ pub fn check_retriever(retriever: &dyn Retriever, store: &dyn Store) {
     assert_eq!(meaning[0].found_by, Mode::Meaning);
 
     let hybrid = retriever
-        .retrieve(store, "alpha", Some(&unit(0)), Mode::Hybrid, 10)
+        .retrieve(
+            store,
+            "alpha",
+            Some(&unit(0)),
+            Mode::Hybrid,
+            &Filter::default(),
+            10,
+        )
         .unwrap();
     assert_files(&hybrid, &["a.md", "b.md"]);
     assert_eq!(hybrid[0].found_by, Mode::Hybrid);
@@ -36,17 +51,24 @@ pub fn check_retriever(retriever: &dyn Retriever, store: &dyn Store) {
     assert!(hybrid[0].score > hybrid[1].score);
 
     let limited = retriever
-        .retrieve(store, "alpha", Some(&unit(0)), Mode::Hybrid, 1)
+        .retrieve(
+            store,
+            "alpha",
+            Some(&unit(0)),
+            Mode::Hybrid,
+            &Filter::default(),
+            1,
+        )
         .unwrap();
     assert_eq!(limited.len(), 1, "the limit caps the result");
 
     assert!(retriever
-        .retrieve(store, "   ", None, Mode::Words, 10)
+        .retrieve(store, "   ", None, Mode::Words, &Filter::default(), 10)
         .unwrap()
         .is_empty());
     assert!(
         retriever
-            .retrieve(store, "alpha", None, Mode::Meaning, 10)
+            .retrieve(store, "alpha", None, Mode::Meaning, &Filter::default(), 10)
             .is_err(),
         "a meaning search without a vector is refused"
     );

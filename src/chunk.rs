@@ -78,7 +78,7 @@ pub struct Splitter;
 impl Chunker for Splitter {
     fn chunk(&self, content: &Content, cut: &Cut) -> Result<Vec<Passage>> {
         match content {
-            Content::Text { markdown, text } => chunk_document(text, *markdown, cut),
+            Content::Text { markdown, text, .. } => chunk_document(text, *markdown, cut),
             // PDFs are cut by page-aware paragraph whatever the strategy.
             Content::Pages(paragraphs) => chunk_pages(paragraphs, cut),
         }

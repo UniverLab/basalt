@@ -53,6 +53,8 @@ pub enum Error {
     BadLimit { limit: usize, max: usize },
     /// `eval` could not run or a threshold was not met; the message says why.
     Eval(String),
+    /// A `--where` condition that cannot be read: the column of the wrong part and what is wrong.
+    BadFilter { column: usize, message: String },
 }
 
 /// Result type used across the library.
@@ -80,6 +82,7 @@ impl Error {
             Self::Registry { .. } => "registry",
             Self::BadLimit { .. } => "bad_limit",
             Self::Eval(_) => "eval",
+            Self::BadFilter { .. } => "bad_filter",
         }
     }
 }
@@ -154,6 +157,11 @@ impl fmt::Display for Error {
             Self::Model(message) | Self::Network { message } | Self::Eval(message) => {
                 write!(f, "{message}")
             }
+            Self::BadFilter { column, message } => write!(
+                f,
+                "The condition at column {column} of --where is not valid: {message}. Example: {}",
+                crate::filter::EXAMPLE
+            ),
             Self::Internal(message) => write!(
                 f,
                 "Basalt hit an internal error: {message}. Please report it with the command you ran."

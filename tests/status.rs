@@ -186,6 +186,24 @@ fn status_leaves_the_index_bytes_and_the_folders_unchanged() {
 }
 
 #[test]
+fn a_block_that_cannot_be_read_is_counted_and_the_collection_stays_ready() {
+    let dir = synced_collection();
+    fs::write(
+        dir.path().join("notes/bad.md"),
+        "---\nstatus: [open\n---\n\nText\n",
+    )
+    .expect("note written");
+    sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    let home = TempDir::new().expect("home");
+    let report = report_of(&dir, &home);
+    assert_eq!(report.verdict(), Verdict::Ready);
+    assert_eq!(report.unreadable, 1);
+    assert!(report
+        .render()
+        .contains("1 with an unreadable YAML block: indexed without fields"));
+}
+
+#[test]
 fn an_empty_file_is_a_warning_and_the_collection_stays_ready() {
     let dir = synced_collection();
     fs::write(dir.path().join("notes/blank.md"), "   \n").expect("blank note");

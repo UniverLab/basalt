@@ -30,6 +30,8 @@ flate2 = "1"
 tar = "0.4"
 dirs = "6"
 lopdf = { version = "0.45", default-features = false }
+# YAML block at the top of Markdown files: the fields a `query --where` filters by.
+yaml-rust2 = "0.13"
 # File system events for `basalt-rag watch`: only a wake-up, the sync decides what changed.
 notify = "8"
 # MCP server (`basalt-rag mcp`): protocol over standard input and output.

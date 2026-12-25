@@ -433,3 +433,51 @@ fn alpha_in_basalt_toml_sets_the_weight_of_meaning_in_hybrid_search() {
         meaning
     );
 }
+
+#[test]
+fn query_where_keeps_the_matching_documents_and_names_a_field_no_document_has() {
+    let dir = collection_with_note("---\nstatus: open\n---\n\nalpha open note\n");
+    let base = ["query", "alpha", "--mode", "words", "--json"];
+    let output = run(
+        dir.path(),
+        &[&base[..], &["--where", "status = \"open\""]].concat(),
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(value["results"].as_array().expect("results").len(), 1);
+    assert!(value["missing_fields"].as_array().expect("list").is_empty());
+
+    let output = run(
+        dir.path(),
+        &[&base[..], &["--where", "meta.colour = \"red\""]].concat(),
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert!(value["results"].as_array().expect("results").is_empty());
+    assert_eq!(value["missing_fields"][0]["field"], "colour");
+    assert!(
+        stderr(&output).contains("`colour`"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn query_where_refuses_a_condition_it_cannot_read_with_its_column_and_an_example() {
+    let dir = collection_with_note("alpha\n");
+    let output = run(
+        dir.path(),
+        &[
+            "query",
+            "alpha",
+            "--mode",
+            "words",
+            "--where",
+            "status open",
+        ],
+    );
+    assert!(!output.status.success());
+    let text = stderr(&output);
+    assert!(text.contains("column"), "stderr: {text}");
+    assert!(text.contains("Example:"), "stderr: {text}");
+}

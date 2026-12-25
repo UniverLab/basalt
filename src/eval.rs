@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::freshness;
 use crate::init::state_dir;
 use crate::pipeline;
-use crate::query::{query, Hit, Mode};
+use crate::query::{query_in_filtered, Hit, Mode};
 use crate::summary::plural;
 
 /// Where a collection keeps its questions, relative to its root.
@@ -48,6 +48,9 @@ pub struct Source {
 pub struct Question {
     pub query: String,
     pub expected_sources: Vec<Source>,
+    /// Conditions of `query --where` for this question only.
+    #[serde(default, rename = "where")]
+    pub filter: Option<String>,
 }
 
 /// Mean scores of one search mode over the answered questions.
@@ -335,12 +338,25 @@ pub fn run_in(
             .filter(|source| indexed.contains(&source.path))
             .cloned()
             .collect();
+        // A condition is read even for a question that is not answered, so a wrong one is refused.
+        let filter = match &question.filter {
+            Some(text) => crate::filter::parse(text)?,
+            None => crate::filter::Filter::default(),
+        };
         if expected.is_empty() {
             continue;
         }
         answered += 1;
         for (total, mode) in sums.iter_mut().zip(MODES) {
-            let hits = query(root, &question.query, mode, k, Some(&mut *embedder))?;
+            let hits = query_in_filtered(
+                root,
+                env,
+                &question.query,
+                mode,
+                &filter,
+                k,
+                Some(&mut *embedder),
+            )?;
             let judgment = judge(&hits, &expected, k);
             total.add(&judgment);
             if mode == Mode::Hybrid && !judgment.uncredited.is_empty() {

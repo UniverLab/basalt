@@ -140,6 +140,7 @@ mod tests {
             mtime_ns,
             sha256: String::new(),
             skipped: None,
+            fields_ok: true,
         }
     }
 

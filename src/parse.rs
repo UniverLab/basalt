@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use crate::contract::{Content, Parser};
+use crate::frontmatter;
 use crate::pdf::child::PdfRunner;
 use crate::pdf::clean::clean;
 use crate::pdf::PdfText;
@@ -11,7 +12,7 @@ use crate::scan::{self, Kind};
 
 /// Version of the Markdown and text output. Raise it whenever what [`Documents`] returns for
 /// such a file changes, so the parsed text cached under the old version is not used.
-pub const PARSE_VERSION_TEXT: u32 = 1;
+pub const PARSE_VERSION_TEXT: u32 = 2;
 
 /// Version of the PDF output; raised the same way as [`PARSE_VERSION_TEXT`].
 pub const PARSE_VERSION_PDF: u32 = 1;
@@ -45,15 +46,29 @@ impl Parser for Documents<'_> {
     fn parse(&self, rel: &str, bytes: &[u8]) -> Result<Content, String> {
         match scan::kind_of(Path::new(rel)) {
             Some(Kind::Pdf) => pdf_content(&self.root.join(rel), self.runner),
-            Some(Kind::Markdown) => text_of(bytes).map(|text| Content::Text {
-                markdown: true,
-                text,
-            }),
+            Some(Kind::Markdown) => text_of(bytes).map(|text| markdown_content(&text)),
             _ => text_of(bytes).map(|text| Content::Text {
                 markdown: false,
                 text,
+                fields: Vec::new(),
+                fields_ok: true,
             }),
         }
+    }
+}
+
+/// A Markdown file: its YAML block is read into fields and taken out of the text.
+fn markdown_content(text: &str) -> Content {
+    let (fields, text) = frontmatter::split(text);
+    let (fields, fields_ok) = match fields {
+        Ok(fields) => (fields, true),
+        Err(_) => (Vec::new(), false),
+    };
+    Content::Text {
+        markdown: true,
+        text,
+        fields,
+        fields_ok,
     }
 }
 

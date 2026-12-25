@@ -80,6 +80,8 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
     /// Files that were read but produced no passages.
     pub empty_files: Vec<String>,
+    /// Files whose YAML block could not be read: indexed without fields.
+    pub unreadable: usize,
     /// Model named by `basalt.toml`; empty when that file cannot be read.
     pub model: String,
     /// Whether both model files are present in the Basalt home.
@@ -144,6 +146,7 @@ impl Report {
                 json!({"file": file, "reason": reason})
             }).collect::<Vec<Value>>(),
             "empty_files": self.empty_files,
+            "unreadable": self.unreadable,
             "problems": self.problems.iter().map(|problem| {
                 json!({"verdict": problem.verdict.key(), "message": problem.message, "fix": problem.fix})
             }).collect::<Vec<Value>>(),
@@ -196,6 +199,12 @@ impl Report {
                     .iter()
                     .map(|(file, reason)| format!("  {file}: {reason}")),
             );
+        }
+        if self.unreadable > 0 {
+            lines.push(format!(
+                "{} with an unreadable YAML block: indexed without fields",
+                self.unreadable
+            ));
         }
         if !self.empty_files.is_empty() {
             lines.push("no passages:".to_owned());
@@ -380,6 +389,7 @@ fn check_files(index: &dyn Store, report: &mut Report) -> Result<()> {
     report.files = rows.iter().filter(|row| row.skipped.is_none()).count();
     report.passages = index.counts()?.passages;
     report.empty_files = index.empty_files()?;
+    report.unreadable = index.unreadable_count()?;
     if !report.skipped.is_empty() {
         let count = report.skipped.len();
         report.problems.push(problem(

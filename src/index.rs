@@ -11,19 +11,23 @@ use sha2::{Digest, Sha256};
 
 use crate::chunk::Passage;
 pub use crate::contract::{Commit, Entry, FileRecord, Found};
-use crate::contract::{Counts, Store};
+use crate::contract::{Counts, FieldSummary, Store};
 use crate::error::{Error, Result};
+use crate::filter::Filter;
 use crate::init::INDEX_DIR;
 use crate::migrate::{self, Layout};
 use crate::vectors;
+use fields::insert_fields;
+use rows::{row_opt_usize, row_usize, to_i64};
+use rusqlite::types::Value as Sql;
 
 /// File name of the index inside `.basalt/`.
 pub const INDEX_FILE: &str = "index.db";
 
 /// Layout version of the index this build writes. Version 3 adds the page columns of PDF
 /// passages; version 4 adds the context column, the passage-to-parent link and the parents
-/// table. An older index is upgraded in place (see [`upgrade`]); a newer one is left untouched.
-pub const SCHEMA_VERSION: u32 = 4;
+/// table; version 5 adds the fields table and the record's `fields_ok`. An older index is upgraded in place (see [`upgrade`]); a newer one is left untouched.
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// What `open` says when an older index cannot be upgraded; `sync` then rebuilds it.
 const NOT_UPGRADED: &str = "the index format is older and could not be upgraded; run basalt-rag sync to rebuild it from the folder";
@@ -59,8 +63,18 @@ CREATE TABLE IF NOT EXISTS files (
     size INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
-    skipped TEXT
+    skipped TEXT,
+    fields_ok INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS fields (
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    is_list INTEGER NOT NULL,
+    text TEXT,
+    num
+);
+CREATE INDEX IF NOT EXISTS fields_by_name ON fields (name, kind, file);
 CREATE TABLE IF NOT EXISTS embeddings (
     text_hash TEXT NOT NULL,
     model TEXT NOT NULL,
@@ -234,6 +248,7 @@ impl Index {
         tx.execute("DELETE FROM passages", [])?;
         tx.execute("DELETE FROM files", [])?;
         tx.execute("DELETE FROM parents", [])?;
+        tx.execute("DELETE FROM fields", [])?;
         for (entry, vector) in entries.iter().zip(vectors) {
             let hash = sha256_hex(entry.passage.text.as_bytes());
             insert_passage(&tx, entry, &hash, None)?;
@@ -256,6 +271,9 @@ impl Index {
         let tx = self.conn.transaction()?;
         for file in &commit.drop_files {
             drop_file(&tx, file)?;
+        }
+        for (file, fields) in &commit.fields {
+            insert_fields(&tx, file, fields)?;
         }
         let parent_of = insert_parents(&tx, &commit.parents, commit.passages.len())?;
         for ((entry, hash), parent) in commit.passages.iter().zip(parent_of) {
@@ -294,9 +312,9 @@ impl Index {
 
     /// Every file record, as the last sync left them.
     pub fn file_rows(&self) -> Result<Vec<FileRecord>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path, size, mtime_ns, sha256, skipped FROM files ORDER BY path")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT path, size, mtime_ns, sha256, skipped, fields_ok FROM files ORDER BY path",
+        )?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(FileRecord {
@@ -305,6 +323,7 @@ impl Index {
                     mtime_ns: row.get(2)?,
                     sha256: row.get(3)?,
                     skipped: row.get(4)?,
+                    fields_ok: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -354,6 +373,70 @@ impl Index {
         let rows = stmt
             .query_map(params![expression, to_i64(limit)?], found_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Passages matching an FTS5 expression and `filter`, best match first, at most `limit`.
+    pub fn search_filtered(
+        &self,
+        expression: &str,
+        filter: &Filter,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
+        let (clause, mut params) = self.clause_params(filter)?;
+        params.insert(0, Sql::Text(expression.to_owned()));
+        params.push(Sql::Integer(to_i64(limit)?));
+        let sql = format!(
+            "SELECT rowid FROM passages WHERE passages MATCH ?{clause}
+             ORDER BY bm25(passages) LIMIT ?"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
+    }
+
+    /// Rowids of the `k` passages nearest to `vector` whose passage meets `filter`, nearest
+    /// first. Without conditions this is the plain nearest search.
+    pub fn nearest_filtered(&self, vector: &[f32], filter: &Filter, k: usize) -> Result<Vec<i64>> {
+        if filter.is_empty() {
+            return self.nearest(vector, k);
+        }
+        let (clause, mut params) = self.clause_params(filter)?;
+        params.push(Sql::Blob(vectors::encode(vector)));
+        params.push(Sql::Integer(to_i64(k)?));
+        let sql = format!(
+            "SELECT rowid FROM passage_vectors
+             WHERE rowid IN (SELECT rowid FROM passages WHERE {})
+             ORDER BY vec_distance_L2(embedding, ?) LIMIT ?",
+            clause.trim_start_matches(" AND ")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
+    }
+
+    /// The SQL that keeps the passages `filter` allows, as ` AND (...)`, with its parameters.
+    /// Empty when the filter has no conditions.
+    fn clause_params(&self, filter: &Filter) -> Result<(String, Vec<Sql>)> {
+        if filter.is_empty() {
+            return Ok((String::new(), Vec::new()));
+        }
+        let files = self.file_paths_and_times()?;
+        let Some(clause) = filter_sql::translate(filter, &files)? else {
+            return Ok((String::new(), Vec::new()));
+        };
+        Ok((format!(" AND ({})", clause.sql), clause.params))
+    }
+
+    fn file_paths_and_times(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare("SELECT path, mtime_ns FROM files")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
         Ok(rows)
     }
 
@@ -410,19 +493,37 @@ impl Store for Index {
         self.file_rows()
     }
 
-    fn search_words(&self, text: &str, limit: usize) -> Result<Vec<i64>> {
+    fn search_words(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<i64>> {
         let Some(expression) = match_expression(text) else {
             return Ok(Vec::new());
         };
-        Ok(self
-            .search(&expression, limit)?
-            .iter()
-            .map(|found| found.id)
-            .collect())
+        self.search_filtered(&expression, filter, limit)
     }
 
-    fn search_vector(&self, vector: &[f32], limit: usize) -> Result<Vec<i64>> {
-        self.nearest(vector, limit)
+    fn search_vector(&self, vector: &[f32], filter: &Filter, limit: usize) -> Result<Vec<i64>> {
+        self.nearest_filtered(vector, filter, limit)
+    }
+
+    fn fields_summary(&self) -> Result<Vec<FieldSummary>> {
+        Index::fields_summary(self)
+    }
+
+    fn field_exists(&self, name: &str) -> Result<bool> {
+        let found: i64 = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fields WHERE name = ?1)",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(found != 0)
+    }
+
+    fn unreadable_count(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM files WHERE skipped IS NULL AND fields_ok = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        usize::try_from(count).map_err(|_| Error::Db("a negative count".to_owned()))
     }
 
     fn passages(&self, ids: &[i64]) -> Result<Vec<Found>> {
@@ -549,6 +650,7 @@ fn store_vector(tx: &Transaction<'_>, hash: &str, model: &str, bytes: &[u8]) -> 
 /// Removes a file's passages, their vectors and its record.
 fn drop_file(tx: &Transaction<'_>, file: &str) -> Result<()> {
     tx.execute("DELETE FROM parents WHERE file = ?1", params![file])?;
+    tx.execute("DELETE FROM fields WHERE file = ?1", params![file])?;
     let ids: Vec<i64> = {
         let mut stmt = tx.prepare("SELECT rowid FROM passages WHERE file = ?1")?;
         let ids = stmt
@@ -566,15 +668,17 @@ fn drop_file(tx: &Transaction<'_>, file: &str) -> Result<()> {
 
 fn upsert_file(tx: &Transaction<'_>, record: &FileRecord) -> Result<()> {
     tx.execute(
-        "INSERT INTO files (path, size, mtime_ns, sha256, skipped) VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO files (path, size, mtime_ns, sha256, skipped, fields_ok)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns,
-             sha256 = excluded.sha256, skipped = excluded.skipped",
+             sha256 = excluded.sha256, skipped = excluded.skipped, fields_ok = excluded.fields_ok",
         params![
             record.path,
             record.size,
             record.mtime_ns,
             record.sha256,
-            record.skipped
+            record.skipped,
+            record.fields_ok
         ],
     )?;
     Ok(())
@@ -688,33 +792,8 @@ fn found_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Found> {
     })
 }
 
-/// A count as the signed integer SQLite stores; a value that does not fit is an error.
-fn to_i64(n: usize) -> Result<i64> {
-    i64::try_from(n).map_err(|_| Error::Db(format!("the number {n} is too large for the index")))
-}
-
-/// A stored line number read back as `usize`; a negative value is a damaged index.
-fn row_usize(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<usize> {
-    let value: i64 = row.get(column)?;
-    usize::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
-}
-
-/// A page number that may be absent (NULL) for Markdown and text passages.
-fn row_opt_usize(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<usize>> {
-    let value: Option<i64> = row.get(column)?;
-    value
-        .map(|value| {
-            usize::try_from(value)
-                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
-        })
-        .transpose()
-}
-
-impl From<rusqlite::Error> for Error {
-    fn from(err: rusqlite::Error) -> Self {
-        Self::Db(err.to_string())
-    }
-}
-
 mod cache_rows;
 pub use cache_rows::CacheRows;
+mod fields;
+mod filter_sql;
+mod rows;

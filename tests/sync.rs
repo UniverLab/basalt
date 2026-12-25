@@ -152,3 +152,30 @@ fn a_zero_passage_limit_is_refused_as_a_config_error_and_no_index_is_written() {
     );
     assert!(!dir.path().join(".basalt/index.db").exists());
 }
+
+#[test]
+fn the_yaml_block_is_left_out_of_the_text_and_its_fields_are_indexed() {
+    use basalt_rag::contract::Store as _;
+    let dir = collection();
+    let note = "---\nstatus: open\n---\n\nalpha beta\n";
+    fs::write(dir.path().join("notes/a.md"), note).expect("note written");
+    sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    assert!(words_found(dir.path(), "status").is_empty());
+    assert_eq!(words_found(dir.path(), "alpha"), ["notes/a.md"]);
+    let index = Index::open_existing(dir.path()).expect("index exists");
+    assert!(index.field_exists("status").expect("checked"));
+    assert_eq!(index.unreadable_count().expect("count"), 0);
+}
+
+#[test]
+fn a_block_that_cannot_be_read_is_indexed_without_fields_and_counted() {
+    use basalt_rag::contract::Store as _;
+    let dir = collection();
+    let note = "---\nstatus: [open\n---\n\nalpha\n";
+    fs::write(dir.path().join("notes/a.md"), note).expect("note written");
+    sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    assert_eq!(words_found(dir.path(), "alpha"), ["notes/a.md"]);
+    let index = Index::open_existing(dir.path()).expect("index exists");
+    assert_eq!(index.unreadable_count().expect("count"), 1);
+    assert!(!index.field_exists("status").expect("checked"));
+}

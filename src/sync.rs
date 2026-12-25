@@ -20,6 +20,7 @@ use crate::contract::{
 
 use crate::embed::{Embedder, TokenMeasure};
 use crate::error::{Error, Result};
+use crate::frontmatter::Field;
 use crate::index;
 use crate::init::state_dir;
 use crate::lock::SyncLock;
@@ -270,7 +271,7 @@ fn sentence_vectors(
 ) -> Result<(SentenceVectors, usize)> {
     let mut files: Vec<(&str, Vec<String>)> = Vec::new();
     for (record, content) in changed {
-        if let Some(Content::Text { markdown, text }) = content {
+        if let Some(Content::Text { markdown, text, .. }) = content {
             files.push((
                 record.path.as_str(),
                 chunk::sentence_texts(text, *markdown)?,
@@ -370,14 +371,23 @@ impl Plan {
         let files = self
             .changed
             .iter()
-            .map(|(record, _)| record.clone())
+            .map(|(record, content)| FileRecord {
+                fields_ok: fields_of(content).0,
+                ..record.clone()
+            })
             .chain(self.refreshed.iter().cloned())
+            .collect();
+        let fields = self
+            .changed
+            .iter()
+            .map(|(record, content)| (record.path.clone(), fields_of(content).1))
             .collect();
         Commit {
             drop_files,
             passages: chunked.passages,
             parents: chunked.parents,
             files,
+            fields,
             model: model.to_owned(),
             chunking: chunking.to_owned(),
         }
@@ -452,7 +462,9 @@ fn read_item(
         }
     };
     let hash = index::sha256_hex(&bytes);
-    let same_content = row.is_some_and(|row| row.sha256 == hash && row.skipped.is_none());
+    // A record whose YAML block was unreadable, or that predates the fields, is read again.
+    let same_content =
+        row.is_some_and(|row| row.sha256 == hash && row.skipped.is_none() && row.fields_ok);
     if same_content && !rebuild {
         plan.refreshed.push(record_for(item, hash, None));
         plan.indexed += 1;
@@ -520,6 +532,18 @@ fn record_for(item: &Item, sha256: String, skipped: Option<String>) -> FileRecor
         mtime_ns: item.mark.parse().unwrap_or(0),
         sha256,
         skipped,
+        fields_ok: true,
+    }
+}
+
+/// Whether a file's fields could be read, and the fields. A file that was not parsed has none,
+/// and no block to misread.
+fn fields_of(content: &Option<Content>) -> (bool, Vec<Field>) {
+    match content {
+        Some(Content::Text {
+            fields, fields_ok, ..
+        }) => (*fields_ok, fields.clone()),
+        _ => (true, Vec::new()),
     }
 }
 
