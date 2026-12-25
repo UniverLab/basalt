@@ -133,7 +133,8 @@ check_architecture() {
   need ael "npm install -g @0xff-ai/ael@${AEL_VERSION}" || return 1
   local rc=0
   ael check --strict || rc=1
-  only_in '\brusqlite\b' src/index.rs src/vectors.rs || rc=1
+  # shellcheck disable=SC2046 # one argument per module file of the index
+  only_in '\brusqlite\b' src/index.rs src/vectors.rs $(find src/index -name '*.rs' 2>/dev/null) || rc=1
   only_in '\breqwest\b' src/embed/fetch.rs || rc=1
   return "$rc"
 }
@@ -263,13 +264,51 @@ count_pattern() {
 
 TEST_RE='^[[:space:]]*#\[(test|kani::proof)\]'
 
+# test_block <line>: from stdin, the test or proof that starts at <line>, on one line and
+# without spaces, up to the brace that closes it at its own indentation.
+test_block() {
+  awk -v from="$1" '
+    NR < from { next }
+    NR == from { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH) }
+    { closing = ($0 == indent "}"); text = $0; gsub(/[ \t]/, "", text); printf "%s", text }
+    closing { exit }'
+}
+
+# blocks_of <base or ->: every test and proof of src/ and tests/, one per line, as
+# test_block prints it. "-" reads the working tree.
+blocks_of() {
+  local rev=$1 file
+  if [ "$rev" = - ]; then
+    find src tests crates -name '*.rs' 2>/dev/null
+  else
+    git ls-tree -r --name-only "$rev" -- src tests crates | grep '\.rs$'
+  fi | while IFS= read -r file; do
+    if [ "$rev" = - ]; then cat "$file"; else git show "$rev:$file"; fi | RE="$TEST_RE" awk '
+      !inside && $0 ~ ENVIRON["RE"] { inside = 1; match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH) }
+      inside { closing = ($0 == indent "}"); text = $0; gsub(/[ \t]/, "", text); printf "%s", text
+               if (closing) { inside = 0; print "" } }
+      END { if (inside) print "" }'
+  done
+}
+
 guard_tests() {
-  local base=$1 file line text
+  local base=$1 file line text block before= after=
   # Every removed test or proof line is a finding, even when the same change adds one
-  # elsewhere: a count alone would let a move hide a removal.
+  # elsewhere: a count alone would let a move hide a removal. A test that is still there
+  # word for word, in this or another file, was moved and is not a finding.
   while IFS= read -r file; do
     while IFS=$'\t' read -r line text; do
       if printf '%s' "$text" | grep -qE "$TEST_RE"; then
+        if [ -z "$before" ]; then
+          before=$(blocks_of "$base")
+          after=$(blocks_of -)
+        fi
+        block=$(git show "$base:$file" 2>/dev/null | test_block "$line")
+        if [ -n "$block" ] &&
+          [ "$(grep -cxF -- "$block" <<<"$after")" -ge "$(grep -cxF -- "$block" <<<"$before")" ]; then
+          say "guards: moved unchanged ${file}:${line} (test)"
+          continue
+        fi
         finding "$file" "$line" test "removes a test or a proof"
       fi
     done < <(removed_lines "$base" "$file")

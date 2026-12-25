@@ -239,6 +239,49 @@ fn a_removed_test_moved_elsewhere_still_fails() {
     assert!(stdout(&out).contains("src/lib.rs:1:"), "{}", stdout(&out));
 }
 
+/// A test module with one test, whose assertion compares with `value`, indented by `pad`.
+#[cfg(test)]
+fn one_test(pad: &str, value: u8) -> String {
+    format!("{pad}#[test]\n{pad}fn keeps() {{\n{pad}    assert_eq!(1, {value});\n{pad}}}\n")
+}
+
+#[test]
+fn a_test_moved_word_for_word_passes() {
+    let base = format!("mod tests {{\n{}}}\n", one_test("    ", 1));
+    let dir = repo(&[("src/lib.rs", &base)]);
+    write(dir.path(), "src/lib.rs", "mod tests;\n");
+    write(dir.path(), "src/tests.rs", &one_test("", 1));
+    let out = guards(dir.path());
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("moved unchanged src/lib.rs:2"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn a_test_changed_while_it_moves_fails() {
+    let dir = repo(&[("src/lib.rs", &one_test("", 1))]);
+    write(dir.path(), "src/lib.rs", "\n");
+    write(dir.path(), "src/tests.rs", &one_test("", 2));
+    let out = guards(dir.path());
+    assert!(!out.status.success());
+    assert!(stdout(&out).contains("src/lib.rs:1:"), "{}", stdout(&out));
+}
+
+#[test]
+fn one_of_two_equal_tests_removed_fails() {
+    let dir = repo(&[
+        ("src/a.rs", &one_test("", 1)),
+        ("src/b.rs", &one_test("", 1)),
+    ]);
+    write(dir.path(), "src/a.rs", "\n");
+    let out = guards(dir.path());
+    assert!(!out.status.success());
+    assert!(stdout(&out).contains("src/a.rs:1:"), "{}", stdout(&out));
+}
+
 #[test]
 fn a_cfg_attr_allow_in_src_fails() {
     let dir = repo(&[("src/lib.rs", "pub fn a() {}\n")]);

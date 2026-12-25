@@ -37,7 +37,7 @@ Protects the module boundaries. `.ael/system.k` declares Basalt's components and
 
 - no library module depends on the command line (`cli`, the binary);
 - the splitting and fusing component (`text`) depends on neither the index nor the model: it does no input or output;
-- the external crates are checked by the script over the `use` lines and paths in `src/`, because ael cannot see them: `rusqlite` only in `index.rs` and `vectors.rs`; `reqwest` only in `embed/fetch.rs`.
+- the external crates are checked by the script over the `use` lines and paths in `src/`, because ael cannot see them: `rusqlite` only in `index.rs`, the modules under `index/` and `vectors.rs`; `reqwest` only in `embed/fetch.rs`.
 
 Every file under `src/` belongs to a component. `basalt` owns all of `src/`; a child component claims its files by name, and a new file falls into `basalt` without editing `.ael/`.
 
@@ -48,7 +48,7 @@ Run alone: `scripts/gates.sh architecture`.
 Protects the rules themselves. Compared with a base commit (the argument, or `origin/main` when absent), the check fails when a change:
 
 - adds an `#[allow]`, an `#[expect]` or a coverage exclusion (`cfg(coverage)`, `cfg(not(coverage))`, `LCOV_EXCL`) in `src/`, or an `ignore-filename-regex` in `scripts/` or `.cargo/`;
-- removes or ignores a test or a proof;
+- removes or ignores a test or a proof; one moved word for word to another file is not removed, but one changed while it moves is;
 - removes an `ael.Forbid`;
 - lowers the coverage threshold in the script, or weakens a `[lints]` level.
 
