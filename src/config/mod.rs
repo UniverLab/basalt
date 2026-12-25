@@ -175,6 +175,10 @@ pub struct Retrieve {
     /// Weight of meaning in hybrid search, from 0 to 1. 0.5 is the even split.
     pub alpha: f64,
     pub top_k: usize,
+    /// `none`, or the cross-encoder that reads the best candidates again.
+    pub rerank: String,
+    /// How many of the best results the second pass reads, from 5 to 200.
+    pub rerank_candidates: usize,
 }
 
 /// `[eval]`: no keys yet.
@@ -212,6 +216,8 @@ impl Default for Config {
                 mode: "hybrid".to_owned(),
                 alpha: 0.5,
                 top_k: 5,
+                rerank: crate::rerank::NONE.to_owned(),
+                rerank_candidates: 50,
             },
             eval: Eval {},
         }

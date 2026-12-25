@@ -351,4 +351,15 @@ pub struct Hit {
     /// With parents on: where the passages that found this parent sit, best first. Empty
     /// when the index has no parents.
     pub matched: Vec<Location>,
+    /// Set when the second pass ordered this hit: its score and the place it had before.
+    pub rerank: Option<Rerank>,
+}
+
+/// What the second pass said about a hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rerank {
+    /// The cross-encoder's score; higher is better.
+    pub score: f64,
+    /// 1-based place in the order before the second pass.
+    pub previous: usize,
 }

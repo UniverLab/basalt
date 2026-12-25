@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::index::Index;
 use crate::parse::Documents;
 pub use crate::pdf::child::PdfRunner;
-use crate::retrieve::HybridRetriever;
+use crate::retrieve::{HybridRetriever, Second};
 use crate::scan::LocalFolder;
 use crate::Progress;
 
@@ -86,10 +86,11 @@ pub fn retriever() -> Box<dyn Retriever> {
     Box::new(HybridRetriever::default())
 }
 
-/// The retriever with the weight of meaning that `[retrieve] alpha` sets.
+/// The retriever with the weight of meaning that `[retrieve] alpha` sets, and the second pass
+/// that `[retrieve] rerank` asks for, if any.
 #[must_use]
-pub fn retriever_with_alpha(alpha: f64) -> Box<dyn Retriever> {
-    Box::new(HybridRetriever { alpha })
+pub fn retriever_with<'a>(alpha: f64, rerank: Option<Second<'a>>) -> Box<dyn Retriever + 'a> {
+    Box::new(HybridRetriever { alpha, rerank })
 }
 
 /// The files a sync would see under `root`, listed through the default source. Nothing is read.

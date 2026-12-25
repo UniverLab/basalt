@@ -1,5 +1,6 @@
 //! `retrieve`: the hybrid retriever. It runs the word and meaning searches a mode needs,
-//! and fuses their ranked lists with reciprocal rank fusion. Fusion lives only here.
+//! and fuses their ranked lists with reciprocal rank fusion. Fusion lives only here. With a
+//! second pass on, the best candidates are read again by a cross-encoder and reordered.
 
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::fuse::{rrf, rrf_weighted, RRF_K};
 use crate::query::{Hit, Mode, Ranks};
+use crate::rerank::{order, Reranker};
 
 /// How many passages each search contributes to the fused ranking.
 pub const CANDIDATES: usize = 50;
@@ -16,23 +18,32 @@ pub const CANDIDATES: usize = 50;
 /// The weight of meaning in hybrid search when `basalt.toml` does not set `alpha`.
 pub const DEFAULT_ALPHA: f64 = 0.5;
 
+/// The second pass: how many of the fused results the reranker reads, and the reranker.
+#[derive(Clone, Copy)]
+pub struct Second<'a> {
+    pub reranker: &'a dyn Reranker,
+    pub candidates: usize,
+}
+
 /// Ranks passages by words, by meaning, or by both fused with reciprocal rank fusion.
 /// `alpha` is the weight of meaning in hybrid search; words get `1 - alpha`. At 0.5 the
 /// two weigh the same, which is plain reciprocal rank fusion.
-#[derive(Debug, Clone, Copy)]
-pub struct HybridRetriever {
+#[derive(Clone, Copy)]
+pub struct HybridRetriever<'a> {
     pub alpha: f64,
+    pub rerank: Option<Second<'a>>,
 }
 
-impl Default for HybridRetriever {
+impl Default for HybridRetriever<'_> {
     fn default() -> Self {
         Self {
             alpha: DEFAULT_ALPHA,
+            rerank: None,
         }
     }
 }
 
-impl Retriever for HybridRetriever {
+impl Retriever for HybridRetriever<'_> {
     fn retrieve(
         &self,
         store: &dyn Store,
@@ -42,10 +53,15 @@ impl Retriever for HybridRetriever {
         filter: &Filter,
         limit: usize,
     ) -> Result<Vec<Hit>> {
+        // The second pass may read more results than the default pool holds, so the pool grows
+        // to what it reads; without it the pool is the default.
+        let pool = self
+            .rerank
+            .map_or(CANDIDATES, |second| second.candidates.max(CANDIDATES));
         let words = if mode == Mode::Meaning {
             Vec::new()
         } else {
-            store.search_words(text, filter, CANDIDATES)?
+            store.search_words(text, filter, pool)?
         };
         let meaning = if mode == Mode::Words {
             Vec::new()
@@ -55,7 +71,7 @@ impl Retriever for HybridRetriever {
                     "this search needs the embedding model, which was not loaded".to_owned(),
                 )
             })?;
-            store.search_vector(vector, filter, CANDIDATES)?
+            store.search_vector(vector, filter, pool)?
         };
         let fused = match mode {
             Mode::Words => rrf(std::slice::from_ref(&words), RRF_K),
@@ -68,13 +84,43 @@ impl Retriever for HybridRetriever {
                 RRF_K,
             ),
         };
-        results(store, &fused, mode, &words, &meaning, limit)
+        let stage_limit = self.rerank.map_or(limit, |second| second.candidates);
+        let pairs = results(store, &fused, mode, &words, &meaning, stage_limit)?;
+        match self.rerank {
+            None => Ok(pairs.into_iter().map(|(hit, _)| hit).collect()),
+            Some(second) => rescore(second, text, pairs, limit),
+        }
     }
+}
+
+/// Reads the candidates again with the second pass and keeps the best `limit`.
+fn rescore(
+    second: Second<'_>,
+    question: &str,
+    pairs: Vec<(Hit, String)>,
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    let scores = {
+        let texts: Vec<&str> = pairs.iter().map(|(_, text)| text.as_str()).collect();
+        second.reranker.score(question, &texts)?
+    };
+    if scores.len() != pairs.len() {
+        return Err(Error::Model(
+            "the reranker did not score every passage".to_owned(),
+        ));
+    }
+    let scored = pairs
+        .into_iter()
+        .zip(scores)
+        .map(|((hit, _), score)| (hit, f64::from(score)))
+        .collect();
+    Ok(order::reorder(scored, limit))
 }
 
 /// The hits for the fused ranking: passages grouped by parent (a passage with no parent stands
 /// alone), at most `limit` of them. A parent's hit is the parent, with the places of the
-/// passages that found it in `matched`.
+/// passages that found it in `matched`. Each hit comes with the text of its best passage, the
+/// text the second pass reads.
 fn results(
     store: &dyn Store,
     fused: &[crate::fuse::Fused],
@@ -82,7 +128,7 @@ fn results(
     words: &[i64],
     meaning: &[i64],
     limit: usize,
-) -> Result<Vec<Hit>> {
+) -> Result<Vec<(Hit, String)>> {
     let ranked: Vec<(i64, Option<i64>)> = fused
         .iter()
         .map(|f| f.id)
@@ -131,13 +177,16 @@ fn results(
             }
             None => (own.entry.clone(), Vec::new()),
         };
-        hits.push(Hit {
+        let text = own.entry.passage.text.clone();
+        let hit = Hit {
             entry,
             found_by: found_by(mode, ranks),
             ranks,
             score,
             matched,
-        });
+            rerank: None,
+        };
+        hits.push((hit, text));
     }
     Ok(hits)
 }

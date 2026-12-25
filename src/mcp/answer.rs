@@ -110,6 +110,7 @@ mod tests {
                 },
                 score: 0.0,
                 matched: Vec::new(),
+                rerank: None,
             },
         }
     }

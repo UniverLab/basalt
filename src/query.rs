@@ -12,6 +12,8 @@ use crate::filter::{Field, Filter};
 use crate::index::sha256_hex;
 use crate::init::state_dir;
 use crate::pipeline;
+use crate::rerank::{self, Reranker};
+use crate::retrieve::Second;
 use crate::vectors;
 
 pub use crate::contract::{Hit, Location, Mode, Ranks};
@@ -57,12 +59,38 @@ pub fn query_in_filtered(
     limit: usize,
     embedder: Option<&mut dyn Embedder>,
 ) -> Result<Vec<Hit>> {
+    let models = Models {
+        embedder,
+        reranker: None,
+    };
+    query_with(root, env, text, mode, filter, limit, models)
+}
+
+/// The models a search may use: the embedder for `Meaning` and `Hybrid`, and the second pass
+/// when `[retrieve] rerank` asks for one. A model that is absent is simply not used, except
+/// that a meaning search without an embedder is an error.
+pub struct Models<'a> {
+    pub embedder: Option<&'a mut dyn Embedder>,
+    pub reranker: Option<&'a dyn Reranker>,
+}
+
+/// Like [`query_in_filtered`], with the second pass of `models` when the configuration asks.
+pub fn query_with(
+    root: &Path,
+    env: Option<&str>,
+    text: &str,
+    mode: Mode,
+    filter: &Filter,
+    limit: usize,
+    models: Models<'_>,
+) -> Result<Vec<Hit>> {
     if match_expression(text).is_none() {
         return Err(Error::EmptyQuery);
     }
     let state = state_dir(root, env);
     let store = pipeline::open_existing(&state)?;
     let config = config::load_env(root, env)?;
+    let Models { embedder, reranker } = models;
     let vector = if mode == Mode::Words {
         None
     } else {
@@ -72,7 +100,13 @@ pub fn query_in_filtered(
         })?;
         Some(embed_query_cached(root, &config.embed, text, embedder)?)
     };
-    pipeline::retriever_with_alpha(config.retrieve.alpha).retrieve(
+    let second = reranker
+        .filter(|_| config.retrieve.rerank != rerank::NONE)
+        .map(|reranker| Second {
+            reranker,
+            candidates: config.retrieve.rerank_candidates,
+        });
+    pipeline::retriever_with(config.retrieve.alpha, second).retrieve(
         store.as_ref(),
         text,
         vector.as_deref(),
@@ -188,6 +222,10 @@ pub fn hit_json(hit: &Hit) -> Value {
     if let Some(object) = value.as_object_mut().filter(|_| !hit.matched.is_empty()) {
         let matched: Vec<Value> = hit.matched.iter().map(location_json).collect();
         object.insert("matched".to_owned(), Value::Array(matched));
+    }
+    if let (Some(object), Some(rerank)) = (value.as_object_mut(), hit.rerank) {
+        object.insert("rerank_score".to_owned(), json!(rerank.score));
+        object.insert("previous_rank".to_owned(), json!(rerank.previous));
     }
     value
 }

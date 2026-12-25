@@ -3,6 +3,7 @@
 //! is not indexed.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rmcp::schemars::{self, JsonSchema};
@@ -17,6 +18,7 @@ use crate::multi;
 use crate::progress::ProgressPrinter;
 use crate::query::Mode;
 use crate::registry::{self, Registry};
+use crate::rerank::{self, Reranker};
 use crate::summary::sync_summary;
 use crate::Progress;
 
@@ -111,6 +113,7 @@ pub fn search_in(
     let names = params.collections.clone().unwrap_or_default();
     let selection = collections::select(registry, &names, names.is_empty(), cwd)?;
     let settings = multi::settings_of(&selection, env)?;
+    let (reranker, skipped) = second_pass(&settings.retrieve.rerank, cwd)?;
     // Without a limit, the file's top_k is used, held to what one answer may hold.
     let limit = params
         .limit
@@ -138,6 +141,7 @@ pub fn search_in(
         no_sync: false,
         env,
         filter: &filter,
+        reranker: reranker.as_deref(),
     };
     let mut found = multi::search(
         &selection,
@@ -163,9 +167,28 @@ pub fn search_in(
                 " No document of {collection} has the field `{field}`, so it matched nothing."
             ));
         }
+        if skipped {
+            notice.push_str(" The second pass was not applied: its model is not on disk.");
+        }
         map.insert("notice".to_owned(), json!(notice));
     }
     Ok(document)
+}
+
+/// The second pass of an MCP search. It is loaded only when its model is already on disk, and
+/// the server never downloads one. The flag tells the caller it was left out.
+fn second_pass(name: &str, cwd: &Path) -> Result<(Option<Arc<dyn Reranker>>, bool)> {
+    if name == rerank::NONE {
+        return Ok((None, false));
+    }
+    let home = crate::embed::default_home()?;
+    if !rerank::installed(&home) {
+        return Ok((None, true));
+    }
+    let config_path = cwd.join(crate::config::CONFIG_FILE);
+    let reranker =
+        rerank::shared_for_query(&home, &config_path, name, &rerank::Offline, &mut |_| {})?;
+    Ok((Some(reranker), false))
 }
 
 /// Brings one registered collection up to date and says what it did in one sentence.

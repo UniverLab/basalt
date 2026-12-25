@@ -12,6 +12,7 @@ use super::{
 };
 use crate::error::{Error, Result};
 use crate::registry;
+use crate::rerank::RERANKERS;
 
 /// Sections a file may hold at the top level, besides `env`.
 const SECTIONS: &[&str] = &[
@@ -316,7 +317,12 @@ fn valid_variable_name(name: &str) -> bool {
 }
 
 fn retrieve(path: &Path, table: &Table) -> Result<Retrieve> {
-    check_keys(path, "[retrieve]", table, &["mode", "alpha", "top_k"])?;
+    check_keys(
+        path,
+        "[retrieve]",
+        table,
+        &["mode", "alpha", "top_k", "rerank", "rerank_candidates"],
+    )?;
     let defaults = Config::default().retrieve;
     let mode = choice(
         path,
@@ -332,7 +338,30 @@ fn retrieve(path: &Path, table: &Table) -> Result<Retrieve> {
     if top_k == 0 {
         return Err(fail(path, "[retrieve] top_k must be 1 or more"));
     }
-    Ok(Retrieve { mode, alpha, top_k })
+    let rerank = choice(
+        path,
+        "retrieve",
+        table,
+        "rerank",
+        RERANKERS,
+        false,
+        &defaults.rerank,
+    )?;
+    let rerank_candidates =
+        count(path, "retrieve", table, "rerank_candidates")?.unwrap_or(defaults.rerank_candidates);
+    if !(5..=200).contains(&rerank_candidates) {
+        return Err(fail(
+            path,
+            "[retrieve] rerank_candidates must be from 5 to 200",
+        ));
+    }
+    Ok(Retrieve {
+        mode,
+        alpha,
+        top_k,
+        rerank,
+        rerank_candidates,
+    })
 }
 
 fn wrong(path: &Path, section: &str, key: &str, what: &str) -> Error {
@@ -473,6 +502,20 @@ mod tests {
         let message = refused("[retrieve]\nmode = \"both\"\n");
         assert!(message.contains("words, meaning, hybrid"), "{message}");
         assert!(refused("[retrieve]\nalpha = 1.5\n").contains("0 to 1"));
+    }
+
+    #[test]
+    fn the_second_pass_reads_from_5_to_200_candidates_and_only_known_models() {
+        assert!(refused("[retrieve]\nrerank_candidates = 4\n").contains("5 to 200"));
+        assert!(refused("[retrieve]\nrerank_candidates = 201\n").contains("5 to 200"));
+        assert!(refused("[retrieve]\nrerank = \"other\"\n").contains("none"));
+        let config = parse(
+            Path::new("basalt.toml"),
+            "[retrieve]\nrerank = \"none\"\nrerank_candidates = 200\n",
+        )
+        .unwrap();
+        assert_eq!(config.base.retrieve.rerank, "none");
+        assert_eq!(config.base.retrieve.rerank_candidates, 200);
     }
 
     #[test]

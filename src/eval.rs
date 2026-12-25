@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Instant;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,7 +19,8 @@ use crate::error::{Error, Result};
 use crate::freshness;
 use crate::init::state_dir;
 use crate::pipeline;
-use crate::query::{query_in_filtered, Hit, Mode};
+use crate::query::{query_with, Hit, Mode, Models};
+use crate::rerank::Reranker;
 use crate::summary::plural;
 
 /// Where a collection keeps its questions, relative to its root.
@@ -61,6 +63,9 @@ pub struct ModeScore {
     pub recall: f64,
     pub mrr: f64,
     pub ndcg: f64,
+    /// Median and 95th percentile of the query time in milliseconds; only on the `reranked` row.
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
 }
 
 /// A question that hybrid search did not answer in full.
@@ -267,12 +272,60 @@ fn describe(source: &Source) -> String {
     text
 }
 
-/// Running totals of one mode over the answered questions.
-#[derive(Debug, Default, Clone, Copy)]
+/// Running totals of one row over the answered questions.
+#[derive(Debug, Default, Clone)]
 struct Sums {
     recall: f64,
     mrr: f64,
     ndcg: f64,
+    /// Query times of the row, in milliseconds.
+    times: Vec<f64>,
+}
+
+/// One row of the report: a search mode, and whether the second pass reads its results.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    mode: Mode,
+    reranked: bool,
+}
+
+/// The rows of the report: the three modes, and with a second pass one more, hybrid search
+/// with its results read again.
+fn rows(reranked: bool) -> Vec<Row> {
+    let mut rows: Vec<Row> = MODES
+        .iter()
+        .map(|&mode| Row {
+            mode,
+            reranked: false,
+        })
+        .collect();
+    if reranked {
+        rows.push(Row {
+            mode: Mode::Hybrid,
+            reranked: true,
+        });
+    }
+    rows
+}
+
+/// The median and the 95th percentile of `times` (nearest rank); None when there are none.
+fn percentiles(times: &[f64]) -> Option<(f64, f64)> {
+    if times.is_empty() {
+        return None;
+    }
+    let mut sorted = times.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    Some((nearest_rank(&sorted, 50), nearest_rank(&sorted, 95)))
+}
+
+/// The value at `percent` of `sorted` by nearest rank. `sorted` must not be empty.
+fn nearest_rank(sorted: &[f64], percent: usize) -> f64 {
+    let rank = (percent * sorted.len()).div_ceil(100).max(1);
+    sorted.iter().copied().nth(rank - 1).unwrap_or(0.0)
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
 }
 
 impl Sums {
@@ -283,7 +336,7 @@ impl Sums {
     }
 
     /// The mean over `answered` questions; 0 when none was answered.
-    fn mean(self, mode: Mode, answered: usize) -> ModeScore {
+    fn mean(self, row: Row, answered: usize) -> ModeScore {
         let divide = |sum: f64| {
             if answered == 0 {
                 0.0
@@ -291,11 +344,21 @@ impl Sums {
                 sum / as_f64(answered)
             }
         };
+        let (p50_ms, p95_ms) = match percentiles(&self.times) {
+            Some((p50, p95)) if row.reranked => (Some(p50), Some(p95)),
+            _ => (None, None),
+        };
         ModeScore {
-            name: mode.name().to_owned(),
+            name: if row.reranked {
+                "reranked".to_owned()
+            } else {
+                row.mode.name().to_owned()
+            },
             recall: divide(self.recall),
             mrr: divide(self.mrr),
             ndcg: divide(self.ndcg),
+            p50_ms,
+            p95_ms,
         }
     }
 }
@@ -313,22 +376,25 @@ fn indexed_paths(store: &dyn Store) -> Result<HashSet<String>> {
 /// Runs the questions in `qa` (the text of `eval/qa.jsonl`) against the index of `root`, with
 /// the top `k` results of each mode. Changes nothing: it does not sync and does not write.
 pub fn run(root: &Path, qa: &str, k: usize, embedder: &mut dyn Embedder) -> Result<Report> {
-    run_in(root, None, qa, k, embedder)
+    run_in(root, None, qa, k, embedder, None)
 }
 
-/// Like [`run`], against the index of the environment `env`.
+/// Like [`run`], against the index of the environment `env`. With `reranker` set, one more row,
+/// `reranked`, reads the hybrid results again with it, and the query times are reported.
 pub fn run_in(
     root: &Path,
     env: Option<&str>,
     qa: &str,
     k: usize,
     embedder: &mut dyn Embedder,
+    reranker: Option<&dyn Reranker>,
 ) -> Result<Report> {
     let questions = parse_qa(qa)?;
     let store = pipeline::open_existing(&state_dir(root, env))?;
     let indexed = indexed_paths(store.as_ref())?;
     let config = config::load_env(root, env)?;
-    let mut sums = [Sums::default(); 3];
+    let rows = rows(reranker.is_some());
+    let mut sums = vec![Sums::default(); rows.len()];
     let mut failures = Vec::new();
     let mut answered = 0;
     for question in &questions {
@@ -347,19 +413,17 @@ pub fn run_in(
             continue;
         }
         answered += 1;
-        for (total, mode) in sums.iter_mut().zip(MODES) {
-            let hits = query_in_filtered(
-                root,
-                env,
-                &question.query,
-                mode,
-                &filter,
-                k,
-                Some(&mut *embedder),
-            )?;
+        for (total, row) in sums.iter_mut().zip(&rows) {
+            let models = Models {
+                embedder: Some(&mut *embedder),
+                reranker: reranker.filter(|_| row.reranked),
+            };
+            let started = Instant::now();
+            let hits = query_with(root, env, &question.query, row.mode, &filter, k, models)?;
+            total.times.push(elapsed_ms(started));
             let judgment = judge(&hits, &expected, k);
             total.add(&judgment);
-            if mode == Mode::Hybrid && !judgment.uncredited.is_empty() {
+            if row.mode == Mode::Hybrid && !row.reranked && !judgment.uncredited.is_empty() {
                 failures.push(Failure {
                     query: question.query.clone(),
                     missing: judgment.uncredited,
@@ -369,9 +433,9 @@ pub fn run_in(
         }
     }
     let modes = sums
-        .iter()
-        .zip(MODES)
-        .map(|(total, mode)| total.mean(mode, answered))
+        .into_iter()
+        .zip(rows)
+        .map(|(total, row)| total.mean(row, answered))
         .collect();
     Ok(Report {
         model: config.embed.model,
@@ -430,9 +494,13 @@ pub fn render(report: &Report, show_failures: bool) -> String {
     }
     for mode in &report.modes {
         out.push_str(&format!(
-            "{:<8} recall@{k} {:.3} MRR {:.3} nDCG@{k} {:.3}\n",
+            "{:<8} recall@{k} {:.3} MRR {:.3} nDCG@{k} {:.3}",
             mode.name, mode.recall, mode.mrr, mode.ndcg
         ));
+        if let (Some(p50), Some(p95)) = (mode.p50_ms, mode.p95_ms) {
+            out.push_str(&format!(" query p50 {p50:.1} ms p95 {p95:.1} ms"));
+        }
+        out.push('\n');
     }
     if show_failures {
         out.push_str(&render_failures(&report.failures, k));
@@ -461,7 +529,12 @@ pub fn to_json(report: &Report) -> Value {
         .modes
         .iter()
         .map(|mode| {
-            json!({ "name": mode.name, "recall": mode.recall, "mrr": mode.mrr, "ndcg": mode.ndcg })
+            let mut row = json!({ "name": mode.name, "recall": mode.recall, "mrr": mode.mrr, "ndcg": mode.ndcg });
+            if let (Some(p50), Some(p95), Some(object)) = (mode.p50_ms, mode.p95_ms, row.as_object_mut()) {
+                object.insert("p50_ms".to_owned(), json!(p50));
+                object.insert("p95_ms".to_owned(), json!(p95));
+            }
+            row
         })
         .collect();
     let failures: Vec<Value> = report

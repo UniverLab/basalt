@@ -42,6 +42,7 @@ pub mod preview;
 pub mod progress;
 pub mod query;
 pub mod registry;
+pub mod rerank;
 pub mod retrieve;
 pub mod scan;
 pub mod service;

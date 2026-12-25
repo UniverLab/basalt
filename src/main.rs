@@ -28,6 +28,7 @@ use basalt_rag::mcp::config::{config_text, Client};
 use basalt_rag::mcp::{serve_stdio, CachedLoader};
 use basalt_rag::progress::ProgressPrinter;
 use basalt_rag::registry::{self, Registry};
+use basalt_rag::rerank;
 use basalt_rag::summary::{plural, sync_summary};
 use basalt_rag::{
     collection_root, collections, error_json, multi, problem_error_json, sync, to_json,
@@ -154,6 +155,9 @@ enum Command {
         /// Answer from the index as it is, without checking for changed files first
         #[arg(long)]
         no_sync: bool,
+        /// Leave the second pass out for this search, even when `[retrieve] rerank` is set
+        #[arg(long)]
+        no_rerank: bool,
         /// Only passages that meet these conditions, joined by `and`: path = or ~ a glob,
         /// ext =, modified >= or <= a date, or a field of the document (=, !=, >=, <=, has)
         #[arg(long = "where", value_name = "CONDITIONS")]
@@ -235,6 +239,7 @@ struct Search {
     limit: Option<usize>,
     mode: Option<Mode>,
     no_sync: bool,
+    no_rerank: bool,
     filter: Option<String>,
     names: Vec<String>,
     all: bool,
@@ -304,6 +309,7 @@ fn run(command: Command) -> Result<ExitCode> {
             limit,
             mode,
             no_sync,
+            no_rerank,
             filter,
             names,
             all,
@@ -314,6 +320,7 @@ fn run(command: Command) -> Result<ExitCode> {
             limit,
             mode,
             no_sync,
+            no_rerank,
             filter,
             names,
             all,
@@ -401,6 +408,8 @@ fn cmd_sync(env: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
         eprintln!("Registered {} as {name}.", root.display());
     }
     let mut progress = ProgressPrinter::default();
+    let config = basalt_rag::config::load_env(&root, env)?;
+    rerank::fetch_for_command(&root, &config.retrieve, &mut |event| progress.print(&event))?;
     let report = basalt_rag::sync::sync_in(&root, env, &mut |event| progress.print(&event))?;
     if report.rebuilt {
         println!("The index was made by an older version and could not be upgraded, so it was rebuilt from the folder.");
@@ -508,6 +517,15 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
         Some(text) => basalt_rag::filter::parse(text)?,
         None => basalt_rag::filter::Filter::default(),
     };
+    let printer = RefCell::new(ProgressPrinter::default());
+    let reranker = rerank::for_command(
+        &cwd()?,
+        &settings.retrieve,
+        search.no_rerank,
+        &mut |event| {
+            printer.borrow_mut().print(&event);
+        },
+    )?;
     let request = multi::Request {
         text: &search.text,
         mode,
@@ -515,8 +533,8 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
         no_sync: search.no_sync,
         env: search.env.as_deref(),
         filter: &filter,
+        reranker: reranker.as_deref(),
     };
-    let printer = RefCell::new(ProgressPrinter::default());
     let answer = multi::search(
         &selection,
         &request,
@@ -604,7 +622,10 @@ fn cmd_eval(
     let config = basalt_rag::config::load_env(&root, env)?;
     let mut embedder =
         load_for_collection(&root, &config.embed, &mut |event| progress.print(&event))?;
-    let report = eval::run_in(&root, env, &qa, k, embedder.as_mut())?;
+    let reranker = rerank::for_command(&root, &config.retrieve, false, &mut |event| {
+        progress.print(&event);
+    })?;
+    let report = eval::run_in(&root, env, &qa, k, embedder.as_mut(), reranker.as_deref())?;
     if let Some(min) = min_recall {
         eval::require_recall(&report, min)?;
     }

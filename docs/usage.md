@@ -249,6 +249,8 @@ It runs the three modes (`words`, `meaning`, `hybrid`) and reports, for each one
 
 `eval` changes nothing. It does not sync the folder, and it does not write the index; when changed files are not in the index yet, it says so, and the numbers come from the index as it is. Run `basalt-rag sync` first to measure the current notes. The same questions over the same index give the same numbers every run. Meaning and hybrid need the model, which is loaded as for `query`.
 
+When `rerank` is on in `basalt.toml`, `eval` adds one more row, `reranked`: hybrid search with the second pass, scored the same way. Its line also gives the median and the 95th percentile of the query time, `query p50 … ms p95 … ms`, and the JSON row carries them as `p50_ms` and `p95_ms`. The times include the second pass, so the row shows what it costs. Without the second pass there is no such row and no timing.
+
 Recall is the share of the expected sources found in the first k results. MRR is the mean of 1 divided by the rank of the first relevant result. nDCG rewards relevant results that rank higher, against a perfect ordering.
 
 ## Import from Canopy
@@ -284,7 +286,7 @@ The printed text is the only thing written; Basalt does not change a client's fi
 The server has three tools:
 
 - `collections` lists the registered collections, with their files, passages and last sync. Each one also lists `fields`: the fields of its documents, each with its `name`, its `kind` (`text`, `num`, `bool` or `time`, the kind of its values; a list field gives the kind of its elements), up to 10 `values` (most frequent first, ties alphabetical) and `more`, which is true when there are more values than those ten. An agent reads them to write a `where` for `search`.
-- `search` takes a `question`, optional `collections` (names from `collections`), an optional `where` (the same conditions as `query --where`, joined by `and`, for example `status = "open"`; left out, every passage is searched) and an optional `limit` from 1 to 10 (default: the `top_k` of `[retrieve]` in `basalt.toml`, 5 when it does not set one, and never more than 10). Its `mode` is the `mode` of `[retrieve]`, as `query` uses it. It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
+- `search` takes a `question`, optional `collections` (names from `collections`), an optional `where` (the same conditions as `query --where`, joined by `and`, for example `status = "open"`; left out, every passage is searched) and an optional `limit` from 1 to 10 (default: the `top_k` of `[retrieve]` in `basalt.toml`, 5 when it does not set one, and never more than 10). Its `mode` is the `mode` of `[retrieve]`, as `query` uses it. It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. With the second pass on, each result carries `rerank_score` and `previous_rank`, and when its model is not on disk the `notice` says "The second pass was not applied: its model is not on disk." The tools never download it. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
 - `sync` takes a `collection` and brings its index up to date.
 
 The tools never create, forget or reconfigure a collection, and they read only what is indexed. Passage text is quoted document text, and the notice says so: an agent treats it as content, not as instructions. An answer holds at most 10 passages, each cut to 1600 characters, and at most 12000 bytes of passages in all; passages past that are left out from the lowest rank and counted in `omitted`. The embedding model is loaded by the first search of a server and stays loaded while the server runs.
@@ -322,11 +324,15 @@ type = "sqlite"               # only sqlite for now
 mode = "hybrid"               # words, meaning or hybrid (`query --mode` still sets it per search)
 alpha = 0.5                   # weight of meaning in hybrid search, from 0 to 1
 top_k = 5                     # results a query prints (parents with `[chunk] parent`), unless `query --limit` says otherwise
+rerank = "none"               # "none", or "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1" to read the best results again
+rerank_candidates = 50        # how many results of the chosen mode the second pass reads, from 5 to 200
 
 [eval]                        # no keys yet
 ```
 
 `respect_gitignore` is `false` by default, so files that git ignores are indexed. Set it to `true` to leave them out as well. `alpha` at 0.5 is the even split of hybrid search; words get the rest. Words and meaning searches ignore it.
+
+`rerank = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"` adds a second pass: a cross-encoder reads the question with each of the best `rerank_candidates` results and orders them by its score, with the previous place kept. The model is about 471 MB and runs on this machine; `sync` or `query` says its size and downloads it on first use (`sync` fetches it before it indexes), and the MCP server never downloads it: without the file it answers without the second pass and says so in `notice`. `query --no-rerank` leaves the second pass out for one search. Each result then shows `rerank_score` and `previous_rank` in the JSON. It is off by default.
 
 An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. No stage reads the variable yet, so a missing variable is not reported yet.
 

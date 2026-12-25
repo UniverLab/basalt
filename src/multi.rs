@@ -12,7 +12,8 @@ use crate::filter::Filter;
 use crate::freshness::{refresh_in, Freshness};
 use crate::fuse::{rrf, RRF_K};
 use crate::init::state_dir;
-use crate::query::{self, hit_json, query_in_filtered, verify_model_in, Hit, Mode, JSON_VERSION};
+use crate::query::{self, hit_json, query_with, verify_model_in, Hit, Mode, Models, JSON_VERSION};
+use crate::rerank::Reranker;
 use crate::Progress;
 
 /// The settings a search takes its defaults from: those of the first selected collection whose
@@ -64,7 +65,7 @@ impl Answer {
 
 /// What one search asks for: the words, the mode, the passages per collection, whether the
 /// freshness check may sync, and the environment whose indexes are searched.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub text: &'a str,
     pub mode: Mode,
@@ -73,6 +74,8 @@ pub struct Request<'a> {
     pub env: Option<&'a str>,
     /// The conditions of `query --where`; empty keeps every passage.
     pub filter: &'a Filter,
+    /// The second pass of `[retrieve] rerank`, when one is loaded for this search.
+    pub reranker: Option<&'a dyn Reranker>,
 }
 
 /// Searches each `(name, folder)` of `selection` and merges the results by reciprocal rank
@@ -116,6 +119,14 @@ pub fn search(
     Ok(answer)
 }
 
+/// The models of one search: an embedder, when the search needs one, and the second pass.
+fn models<'a>(
+    embedder: Option<&'a mut dyn crate::embed::Embedder>,
+    reranker: Option<&'a dyn Reranker>,
+) -> Models<'a> {
+    Models { embedder, reranker }
+}
+
 /// One collection: its freshness check, then its passages, best first.
 fn search_one(
     root: &Path,
@@ -133,12 +144,28 @@ fn search_one(
     let fresh = refresh_in(root, env, progress, request.no_sync, source)?;
     let (text, mode, limit) = (request.text, request.mode, request.limit);
     let hits = if mode == Mode::Words {
-        query_in_filtered(root, env, text, mode, request.filter, limit, None)?
+        query_with(
+            root,
+            env,
+            text,
+            mode,
+            request.filter,
+            limit,
+            models(None, request.reranker),
+        )?
     } else {
         let embed = config::load_env(root, env)?.embed;
         verify_model_in(&embed, &state_dir(root, env))?;
         let embedder = source.embedder(root, &embed, progress)?;
-        query_in_filtered(root, env, text, mode, request.filter, limit, Some(embedder))?
+        query_with(
+            root,
+            env,
+            text,
+            mode,
+            request.filter,
+            limit,
+            models(Some(embedder), request.reranker),
+        )?
     };
     let missing = query::missing_fields(root, env, request.filter)?;
     Ok((hits, fresh, missing))
@@ -260,6 +287,7 @@ mod tests {
                 },
                 score: 0.0,
                 matched: Vec::new(),
+                rerank: None,
             },
         }
     }

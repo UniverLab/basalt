@@ -47,6 +47,21 @@ pub fn ort_dir(home: &Path) -> PathBuf {
     home.join("ort")
 }
 
+/// Whether the ONNX Runtime library is on disk under `home`. Off Linux nothing is fetched, so
+/// it is always taken as present.
+#[must_use]
+pub fn installed(home: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        ort_dir(home).join(SO.file).is_file()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = home;
+        true
+    }
+}
+
 /// Makes sure ONNX Runtime is downloaded and loaded in this process.
 ///
 /// On Linux this fetches the library when it is missing and loads it once; elsewhere
