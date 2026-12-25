@@ -146,7 +146,7 @@ Before it answers, `query` looks for files that changed since the last `sync`. I
 - `words` returns passages that contain every word. Case and accents are ignored, so `calibracion` finds `calibración`. It never loads the model, so it works offline without a download.
 - `meaning` returns the passages closest in meaning to the query.
 
-Each result shows its file (relative to the collection), its heading path, its lines (or its pages, for a PDF) and the text. `--limit N` sets how many passages are printed (at least 1). Without it, the count is `top_k` of `[retrieve]` in `basalt.toml`, which is 5 when the file does not set it.
+Each result shows its file (relative to the collection), its heading path, its lines (or its pages, for a PDF) and the text. With `[chunk] parent = true` a result is a parent. `--limit N` sets how many results are printed (at least 1), and it counts parents in that case. Without it, the count is `top_k` of `[retrieve]` in `basalt.toml`, which is 5 when the file does not set it.
 
 Meaning and hybrid search need the model that `sync` used. A query that has to sync changed files loads the model too, and downloads it if it is missing. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `embed.model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
@@ -191,7 +191,7 @@ What `status` looks for:
 
 - No index yet, before the first `sync`: `out of date`, fixed by `sync`.
 - A changed or new file, or a deleted one: `out of date`, fixed by `sync`.
-- An index made with another model, or with other `chunk.max_passage_chars` or `chunk.overlap_chars` than `basalt.toml` asks for: `out of date`, fixed by `sync`.
+- An index made with another model, or with other `chunk` settings (`max_passage_chars`, `overlap_chars`, `parent`, `parent_max` or `context`) than `basalt.toml` asks for: `out of date`, fixed by `sync`.
 - An index made by an older version of Basalt: `out of date`, fixed by `sync`.
 - An index made by a newer version of Basalt: `broken`, fixed by updating `basalt-rag`. The index is readable, so it is not the "cannot be read" case below; it is left untouched.
 - A `basalt.toml` that does not parse, an `embed.model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
@@ -209,7 +209,7 @@ What `status` looks for:
 {"query": "how often do I check the balance", "expected_sources": [{"path": "notes/scale.md", "heading": "Calibration"}]}
 ```
 
-`expected_sources` lists the places that should answer the question: `path` is relative to the collection, and `heading` (text the heading path must contain) or `page` (for a PDF) narrow it. A passage counts as found when it is in that file and matches the heading or page that is named.
+`expected_sources` lists the places that should answer the question: `path` is relative to the collection, and `heading` (text the heading path must contain) or `page` (for a PDF) narrow it. A passage counts as found when it is in that file and matches the heading or page that is named. With `[chunk] parent = true` a parent counts when it covers that file and the heading or page named, so a passage found inside it is enough.
 
 ```sh
 basalt-rag eval
@@ -299,7 +299,7 @@ type = "sqlite"               # only sqlite for now
 [retrieve]
 mode = "hybrid"               # words, meaning or hybrid (`query --mode` still sets it per search)
 alpha = 0.5                   # weight of meaning in hybrid search, from 0 to 1
-top_k = 5                     # passages a query prints, unless `query --limit` says otherwise
+top_k = 5                     # results a query prints (parents with `[chunk] parent`), unless `query --limit` says otherwise
 
 [eval]                        # no keys yet
 ```
