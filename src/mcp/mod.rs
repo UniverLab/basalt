@@ -171,12 +171,20 @@ fn current_dir() -> Outcome<PathBuf> {
 }
 
 /// Serves MCP over standard input and output until the client closes them, searching and
-/// syncing the environment `env`. Blocks the calling thread while it serves.
-pub fn serve_stdio(source: Box<dyn EmbedderSource + Send>, env: Option<String>) -> Outcome<()> {
+/// syncing the environment `env`. While it serves, every registered collection is watched
+/// unless `watch` is false. Blocks the calling thread while it serves.
+pub fn serve_stdio(
+    source: Box<dyn EmbedderSource + Send>,
+    env: Option<String>,
+    watch: bool,
+) -> Outcome<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|err| Error::Internal(format!("the MCP runtime did not start: {err}")))?;
+    if watch {
+        start_watchers(env.as_deref());
+    }
     runtime.block_on(async {
         let service = BasaltServer::new(source, env)
             .serve(rmcp::transport::stdio())
@@ -188,4 +196,18 @@ pub fn serve_stdio(source: Box<dyn EmbedderSource + Send>, env: Option<String>) 
             .map(|_| ())
             .map_err(|err| Error::Internal(format!("the MCP session failed: {err}")))
     })
+}
+
+/// Starts the watchers of the registered collections, which follow the registry while the
+/// server runs. Their lines go to standard error, because standard output carries the
+/// protocol. The fleet retries an unreadable registry, so a later `collections.toml` is
+/// picked up without restarting.
+fn start_watchers(env: Option<&str>) {
+    let env = env.map(str::to_owned);
+    // The fleet runs until the process ends; its thread is not joined.
+    std::thread::spawn(move || crate::watch::run_fleet(&[], env.as_deref(), print_to_stderr));
+}
+
+fn print_to_stderr(line: String) {
+    eprintln!("{line}");
 }

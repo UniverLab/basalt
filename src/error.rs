@@ -25,7 +25,7 @@ pub enum Error {
     Network { message: String },
     /// A state the code cannot reach: a bug in Basalt. The message says what failed.
     Internal(String),
-    /// Another sync is running in this collection, and this one did not wait for it.
+    /// Another sync (or a watcher update) is running in this collection, and this one did not wait for it.
     Busy,
     /// The index was made by a newer Basalt. It is left untouched; this build cannot read it.
     NewerIndex { path: PathBuf },
@@ -165,7 +165,7 @@ impl fmt::Display for Error {
             ),
             Self::Busy => write!(
                 f,
-                "Another sync is running in this collection. Wait for it to finish, then run the command again."
+                "Another sync is running in this collection, and the watcher may be updating it. Wait for it to finish, then run the command again."
             ),
             Self::ModelMismatch { stored, configured } => write!(
                 f,

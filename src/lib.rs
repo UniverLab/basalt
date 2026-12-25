@@ -42,12 +42,14 @@ pub mod query;
 pub mod registry;
 pub mod retrieve;
 pub mod scan;
+pub mod service;
 #[allow(unsafe_code)]
 pub mod sqlite_ext;
 pub mod status;
 pub mod summary;
 pub mod sync;
 pub mod vectors;
+pub mod watch;
 
 pub use config::{collection_root, find_root, Config};
 pub use error::{Error, Result};

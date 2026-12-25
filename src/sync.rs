@@ -26,8 +26,9 @@ use crate::pipeline::{self, PdfRunner};
 use crate::vectors;
 use crate::Progress;
 
-/// How long a sync waits for another sync of the same collection to finish.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// How long a sync waits for another sync of the same collection to finish. A watcher
+/// holds this lock only while it updates, so a manual sync waits out a short update.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 /// Passages per call to the embedder; each batch is stored before the next starts.
 const EMBED_BATCH: usize = 16;
@@ -43,6 +44,8 @@ pub struct SyncReport {
     pub embedded: usize,
     /// Files that were added or whose content changed.
     pub changed: usize,
+    /// Files that were not in the index before this sync (a subset of `changed`).
+    pub added: usize,
     /// Files that left the index because they were deleted or are no longer part of it.
     pub removed: usize,
     /// Relative path and reason, for every file that was not indexed.
@@ -231,6 +234,7 @@ pub fn sync_stages(
         passages: store.counts()?.passages,
         embedded: vectors.embedded,
         changed: plan.changed.len(),
+        added: plan.added,
         removed: plan.removed.len(),
         skipped,
         rebuilt: false,
@@ -332,6 +336,8 @@ pub(crate) struct Plan {
     pub(crate) removed: Vec<String>,
     /// Files that are indexed after this sync.
     pub(crate) indexed: usize,
+    /// Files read for the first time: no record of them was in the index.
+    pub(crate) added: usize,
     /// Parsed text to write to the cache: the key and the encoded content of each parsed file.
     pub(crate) parse_puts: Vec<(String, Vec<u8>)>,
     /// Files whose parsed text was found in the cache.
@@ -394,7 +400,12 @@ pub(crate) fn decide(
                     plan.indexed += 1;
                 }
             }
-            _ => read_item(stages, item, row, rebuild, cache, &mut plan, skipped)?,
+            _ => {
+                if row.is_none() {
+                    plan.added += 1;
+                }
+                read_item(stages, item, row, rebuild, cache, &mut plan, skipped)?
+            }
         }
     }
     Ok(plan)

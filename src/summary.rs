@@ -60,6 +60,7 @@ mod tests {
             passages: 3,
             embedded: 3,
             changed: 2,
+            added: 0,
             removed: 0,
             skipped: vec![
                 ("pic.png".to_owned(), "unsupported type".to_owned()),
@@ -88,6 +89,7 @@ mod tests {
             files_read: 1,
             passages: 1,
             changed: 1,
+            added: 0,
             embedded: 1,
             skipped: Vec::new(),
             ..SyncReport::default()
@@ -122,6 +124,7 @@ mod tests {
     fn summary_lists_skips_with_a_plural_count() {
         let report = SyncReport {
             changed: 1,
+            added: 0,
             skipped: vec![("a.md".to_owned(), "empty".to_owned())],
             ..SyncReport::default()
         };

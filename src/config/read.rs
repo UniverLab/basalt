@@ -166,7 +166,12 @@ fn empty(path: &Path, name: &str, table: &Table) -> Result<()> {
 }
 
 fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {
-    check_keys(path, "[source]", table, &["type", "respect_gitignore"])?;
+    check_keys(
+        path,
+        "[source]",
+        table,
+        &["type", "respect_gitignore", "watch"],
+    )?;
     let kind = choice(
         path,
         "source",
@@ -179,6 +184,7 @@ fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {
     Ok(Source {
         kind,
         respect_gitignore: flag(path, "source", table, "respect_gitignore")?.unwrap_or(false),
+        watch: flag(path, "source", table, "watch")?.unwrap_or(true),
     })
 }
 

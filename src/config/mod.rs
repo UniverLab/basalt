@@ -37,6 +37,7 @@ pub const TEMPLATE: &str = "\
 [source]
 # type = \"local\"                  # where the files come from; only local for now
 # respect_gitignore = false        # true also leaves out the files that .gitignore lists
+# watch = true                     # false leaves this collection out of `watch` and `mcp`
 
 [parse]                          # no keys yet
 
@@ -88,6 +89,14 @@ pub struct Source {
     pub kind: String,
     /// When true, files that git ignores (`.gitignore`, `.git/info/exclude`) are left out too.
     pub respect_gitignore: bool,
+    /// False leaves the collection out of `watch` and of the watchers `mcp` starts.
+    /// Written only when false, so the printed settings stay as short as before.
+    #[serde(skip_serializing_if = "is_true")]
+    pub watch: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// `[parse]`: no keys yet.
@@ -147,6 +156,7 @@ impl Default for Config {
             source: Source {
                 kind: "local".to_owned(),
                 respect_gitignore: false,
+                watch: true,
             },
             parse: Parse {},
             chunk: Chunk {

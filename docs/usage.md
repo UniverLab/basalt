@@ -51,7 +51,7 @@ Parsed text and vectors are kept in a cache, `.basalt/cache.db`, shared by every
 
 `basalt-rag cache` shows the entries and the size of each stage of the cache. `basalt-rag cache prune` removes the entries that no index of the collection uses and says how much space it freed.
 
-Only one `sync` runs in a collection at a time. A second one waits about 10 seconds, then stops with a `busy` error.
+Only one `sync` runs in a collection at a time. A second one waits up to 30 seconds, then stops with a `busy` error. When the lock is held by the watcher, the error says that the watcher is updating the collection.
 
 Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `chunk.max_passage_chars`. `[chunk] strategy` chooses the cut: `markdown` (the default, above), `recursive` (sections, then paragraphs, sentences and words, cutting only what is too long), `fixed` (equal windows, ignoring headings; a window takes the heading path its lines share) or `semantic` (cuts where the meaning of neighbouring sentences changes, using the embedding model; `sync` makes the vectors). `[chunk] unit = "tokens"` counts the limit and the overlap in tokens of the embedding model instead of characters. `[chunk] semantic_threshold` (from 0 to 1, default 0.9) is refused with any other strategy. `preview` does not load the model, so it refuses `semantic` and `unit = "tokens"`; run `sync` for those.
 
@@ -62,6 +62,39 @@ PDF files are read page by page. Each passage records the pages it spans, and `q
 - A paragraph never runs over a page break, so a passage cites the page it is on; a word split across two pages is not joined.
 - Reading order is best effort: in two-column papers the lines of the two columns can be mixed in one passage.
 - Images, tables as structured data, and Office formats are not read.
+
+## Watch
+
+```
+basalt-rag watch
+basalt-rag watch notes
+```
+
+`watch` keeps the registered collections up to date while their files change, so the next question already finds the new text. It watches every registered collection with a local source, or only the names given. Each update prints one line: the collection, the files added (`+`), changed (`~`) and removed (`-`), the passages embedded and the time, for example `notes: +2 ~1 -1, 14 embedded, 0.8 s`. Leave it running in a terminal, or install it as a service (below).
+
+An event only wakes the watcher. What changed is decided by the same check as `sync`: size, modification time and SHA-256. A burst of changes is grouped: the update starts 2 seconds after the last change, and at the latest 30 seconds after the first. Only the passages whose text changed are embedded; a moved file embeds nothing.
+
+A full sync runs when `watch` starts and every 6 hours, so nothing is lost when the system drops events. When the system limit of watched folders is reached, that collection is checked every 60 seconds instead, and the message says so. On Linux it names the setting `fs.inotify.max_user_watches` and the command that raises it, for example `sudo sysctl fs.inotify.max_user_watches=524288`; `basalt-rag` never runs that command itself.
+
+- Ignore rules, `.basalt/` and the accepted formats are the same as in `sync`.
+- `[source] watch = false` in `basalt.toml` leaves a collection out of `watch`. Changing it, or the `basalt.toml` itself, takes effect without restarting, and so does adding or removing a collection in the registry.
+- A collection with a remote source is not watched; run `basalt-rag sync` on a schedule for it.
+- Only one watcher works on a collection at a time. A second one leaves that collection alone and says so. A manual `sync` waits up to 30 seconds for the watcher's update.
+- The model is loaded on the first change that needs it and released after 5 minutes without changes.
+- A failed update is tried again after 1, 2, 4, 8, 16 and 32 minutes, then every 60 minutes, without stopping the other collections. A success, or a new change in that collection, starts the waits again.
+- `basalt-rag mcp` watches the collections while it runs, unless it is started with `--no-watch`. Its lines go to stderr, because stdout carries the protocol.
+
+### Run it as a service
+
+`basalt-rag watch --install` creates a service of your user that runs `watch` at logon and starts it now. Nothing is installed without this flag, and no administrator rights are needed:
+
+- Linux: a systemd user service, `~/.config/systemd/user/basalt-watch.service`.
+- macOS: a launchd agent, `~/Library/LaunchAgents/org.univerlab.basalt-watch.plist`.
+- Windows: a logon task named `BasaltWatch`.
+
+The service runs the `basalt-rag` program you installed it from, by its full path. `basalt-rag watch --uninstall` stops the service and removes it. A file that Basalt did not write at that path is never replaced.
+
+`basalt-rag status` ends with one line that says whether a watcher is running on the collection and whether the service is installed and active.
 
 ## Collections
 

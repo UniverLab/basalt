@@ -33,6 +33,7 @@ use basalt_rag::{
     collection_root, collections, error_json, multi, problem_error_json, sync, to_json,
     CollectionHit, Error, Freshness, InitOutcome, Mode, Result,
 };
+mod watch_cmd;
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
@@ -61,6 +62,21 @@ enum Command {
         /// Name of the collection (default: the folder's name)
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Keep the collections up to date while their files change, printing each update
+    Watch {
+        /// Collections to watch (default: every registered one)
+        names: Vec<String>,
+        /// Environment whose [env.NAME] source and store replace the base ones
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
+        /// Install a service of the user that runs `watch` at logon (systemd, launchd or a
+        /// logon task); nothing is installed without this flag
+        #[arg(long, conflicts_with_all = ["names", "env", "uninstall"])]
+        install: bool,
+        /// Stop and remove the service installed with --install
+        #[arg(long, conflicts_with_all = ["names", "env"])]
+        uninstall: bool,
     },
     /// Read the Markdown, text and PDF files of the collection and bring the index up to date
     Sync {
@@ -186,6 +202,9 @@ enum Command {
         /// Environment whose indexes the tools search and sync
         #[arg(long, value_name = "NAME")]
         env: Option<String>,
+        /// Do not watch the collections while the server runs
+        #[arg(long)]
+        no_watch: bool,
     },
 }
 
@@ -252,6 +271,15 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Sync { env, dry_run, json } => {
             cmd_sync(env.as_deref(), dry_run, json).map(|()| ExitCode::SUCCESS)
         }
+        Command::Watch { install: true, .. } => {
+            watch_cmd::cmd_install().map(|()| ExitCode::SUCCESS)
+        }
+        Command::Watch {
+            uninstall: true, ..
+        } => watch_cmd::cmd_uninstall().map(|()| ExitCode::SUCCESS),
+        Command::Watch { names, env, .. } => {
+            watch_cmd::cmd_watch(&names, env.as_deref()).map(|()| ExitCode::SUCCESS)
+        }
         Command::Cache { action } => cmd_cache(action).map(|()| ExitCode::SUCCESS),
         Command::Import {
             source: Source::Canopy,
@@ -302,8 +330,12 @@ fn run(command: Command) -> Result<ExitCode> {
             println!("{}", config_text(client));
             Ok(ExitCode::SUCCESS)
         }
-        Command::Mcp { config: None, env } => check_mcp_env(env.as_deref())
-            .and_then(|()| serve_stdio(Box::new(CachedLoader::default()), env))
+        Command::Mcp {
+            config: None,
+            env,
+            no_watch,
+        } => check_mcp_env(env.as_deref())
+            .and_then(|()| serve_stdio(Box::new(CachedLoader::default()), env, !no_watch))
             .map(|()| ExitCode::SUCCESS),
     }
 }
@@ -448,6 +480,7 @@ fn cmd_status(json: bool, env: Option<&str>) -> Result<ExitCode> {
         println!("{}", report.to_json());
     } else {
         print!("{}", report.render());
+        println!("{}", basalt_rag::service::watch_status(&root));
     }
     Ok(ExitCode::from(report.exit_code()))
 }
@@ -677,6 +710,7 @@ mod tests {
             passages: 3,
             embedded: 3,
             changed: 2,
+            added: 0,
             removed: 0,
             skipped: vec![
                 ("pic.png".to_owned(), "unsupported type".to_owned()),
@@ -705,6 +739,7 @@ mod tests {
             files_read: 1,
             passages: 1,
             changed: 1,
+            added: 0,
             embedded: 1,
             skipped: Vec::new(),
             ..SyncReport::default()
@@ -786,6 +821,7 @@ mod tests {
     fn summary_lists_skips_with_a_plural_count() {
         let report = SyncReport {
             changed: 1,
+            added: 0,
             skipped: vec![("a.md".to_owned(), "empty".to_owned())],
             ..SyncReport::default()
         };

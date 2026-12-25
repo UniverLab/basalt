@@ -228,6 +228,7 @@ fn generated(seed: u64) -> Config {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut config = Config::default();
     config.source.respect_gitignore = rng.pick(&[false, true]);
+    config.source.watch = rng.pick(&[false, true]);
     config.chunk.max_passage_chars = rng.pick(&[1, 2, 50, 1600, 100_000]);
     config.chunk.overlap_chars = rng.below(config.chunk.max_passage_chars);
     config.embed.model = rng
@@ -266,12 +267,13 @@ fn the_resolved_settings_of_an_environment_read_back_to_the_same_settings() -> R
         let base = generated(seed);
         // The environment replaces the whole [source] and [store] sections, nothing else.
         let text = format!(
-            "{}\n[env.lab.source]\ntype = \"local\"\nrespect_gitignore = true\n[env.lab.store]\ntype = \"sqlite\"\n",
+            "{}\n[env.lab.source]\ntype = \"local\"\nrespect_gitignore = true\nwatch = false\n[env.lab.store]\ntype = \"sqlite\"\n",
             render::text(&base)?
         );
         let dir = write_config(&text);
         let mut expected = base.clone();
         expected.source.respect_gitignore = true;
+        expected.source.watch = false;
         let resolved = config::load_env(dir.path(), Some("lab"))?;
         assert_eq!(resolved, expected, "seed {seed}");
         let back = write_config(&render::text(&resolved)?);
