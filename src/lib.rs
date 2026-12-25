@@ -19,6 +19,7 @@ pub mod canopy;
 pub mod chunk;
 pub mod collections;
 pub mod config;
+pub mod consent;
 pub mod contract;
 pub mod embed;
 pub mod error;
@@ -77,4 +78,6 @@ pub enum Progress {
         total: usize,
         eta_secs: Option<u64>,
     },
+    /// A line for the person, such as where a sync sends the text and what it costs.
+    Notice { text: String },
 }

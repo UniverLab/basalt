@@ -13,6 +13,7 @@ use tokenizers::Tokenizer;
 use crate::cache::{self, Cache, Lookup, VECTOR};
 use crate::chunk::{cut_for, Chars};
 use crate::config;
+use crate::consent;
 use crate::contract::{FileRecord, CHUNKING_KEY, MODEL_KEY};
 use crate::embed::fetch::{models_dir, TOKENIZER};
 use crate::embed::onnx::MAX_TOKENS;
@@ -26,7 +27,7 @@ use crate::vectors;
 
 /// What a sync would do. Passages are counted once per distinct text, since a text is embedded
 /// once however many times it occurs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     /// Files that keep their passages and vectors.
     pub files_reused: usize,
@@ -37,6 +38,10 @@ pub struct Preview {
     /// Distinct passage texts that would be embedded.
     pub passages_new: usize,
     pub tokens: Tokens,
+    /// Whether the texts would leave the machine: a remote `[embed] provider`.
+    pub remote: bool,
+    /// The price of `[embed] price_per_million_tokens`, when set.
+    pub price_per_million: Option<f64>,
 }
 
 /// The tokens a sync would embed.
@@ -44,6 +49,8 @@ pub struct Preview {
 pub enum Tokens {
     /// Counted with the tokenizer of the embedding model, as the model sees the text.
     Counted(usize),
+    /// A remote service's tokens, estimated as one token per four characters.
+    Estimated(usize),
     /// The tokenizer is not on disk, so the count is unknown; the characters to embed are given.
     Unknown { chars: usize },
 }
@@ -74,6 +81,8 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
             .collect(),
         None => HashMap::new(),
     };
+    let remote = config.embed.provider != "onnx";
+    let dims = config.embed.dimensions.unwrap_or(DIMENSIONS);
     let in_index = match &store {
         Some(store) => store.cached_hashes(&model)?,
         None => HashSet::new(),
@@ -117,7 +126,7 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
     let mut passages_reused = 0;
     for (hash, text) in texts {
         if in_index.contains(hash)
-            || has_cached_vector(&cache, hash, &config.embed.provider, &model)?
+            || has_cached_vector(&cache, hash, &config.embed.provider, &model, dims)?
         {
             passages_reused += 1;
         } else {
@@ -129,7 +138,9 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
         files_new: parsed - plan.parse_hits,
         passages_reused,
         passages_new: new_texts.len(),
-        tokens: tokens_of(&new_texts)?,
+        tokens: tokens_of(&new_texts, remote)?,
+        remote,
+        price_per_million: config.embed.price_per_million_tokens,
     })
 }
 
@@ -147,16 +158,27 @@ fn distinct_texts<'a>(
         .collect()
 }
 
-fn has_cached_vector(cache: &Cache, hash: &str, provider: &str, model: &str) -> Result<bool> {
-    let key = cache::vector_key(hash, provider, model, DIMENSIONS);
+fn has_cached_vector(
+    cache: &Cache,
+    hash: &str,
+    provider: &str,
+    model: &str,
+    dims: usize,
+) -> Result<bool> {
+    let key = cache::vector_key(hash, provider, model, dims);
     Ok(match cache.get(VECTOR, &key)? {
-        Lookup::Hit(bytes) => vectors::decode(&bytes, DIMENSIONS).is_some(),
+        Lookup::Hit(bytes) => vectors::decode(&bytes, dims).is_some(),
         Lookup::Damaged | Lookup::Miss => false,
     })
 }
 
 /// Tokens of the texts as the model reads them, or the characters when no tokenizer is on disk.
-fn tokens_of(texts: &[&str]) -> Result<Tokens> {
+/// A remote service's count is an estimate from the characters.
+fn tokens_of(texts: &[&str], remote: bool) -> Result<Tokens> {
+    if remote {
+        let chars: usize = texts.iter().map(|text| text.chars().count()).sum();
+        return Ok(Tokens::Estimated(chars.div_ceil(4)));
+    }
     let prefixed: Vec<String> = texts
         .iter()
         .map(|text| embed::prefixed(Kind::Passage, text))
@@ -178,18 +200,35 @@ fn tokens_of(texts: &[&str]) -> Result<Tokens> {
     Ok(Tokens::Counted(total))
 }
 
-/// The preview as the `--json` document.
+impl Tokens {
+    /// The number of tokens, estimated when no tokenizer is known (one per four characters).
+    #[must_use]
+    pub fn count(&self) -> usize {
+        match self {
+            Tokens::Counted(count) | Tokens::Estimated(count) => *count,
+            Tokens::Unknown { chars } => chars.div_ceil(4),
+        }
+    }
+}
+
+/// The preview as the `--json` document. `tokens_estimated` is true for a remote service, and
+/// `cost_usd` is null when no price is set.
 #[must_use]
 pub fn to_json(preview: &Preview) -> Value {
     let tokens = match preview.tokens {
         Tokens::Counted(count) => json!({ "count": count, "exact": true, "chars": null }),
+        Tokens::Estimated(count) => json!({ "count": count, "exact": false, "chars": null }),
         Tokens::Unknown { chars } => json!({ "count": null, "exact": false, "chars": chars }),
     };
+    let cost = consent::cost_usd(preview.tokens.count(), preview.price_per_million);
     json!({
         "dry_run": true,
         "files": { "reused": preview.files_reused, "new": preview.files_new },
         "passages": { "reused": preview.passages_reused, "new": preview.passages_new },
         "tokens_to_embed": tokens,
+        "tokens": preview.tokens.count(),
+        "tokens_estimated": preview.remote || !matches!(preview.tokens, Tokens::Counted(_)),
+        "cost_usd": cost,
     })
 }
 
@@ -198,15 +237,24 @@ pub fn to_json(preview: &Preview) -> Value {
 pub fn describe(preview: &Preview) -> String {
     let tokens = match preview.tokens {
         Tokens::Counted(count) => format!("{count} tokens to embed"),
+        Tokens::Estimated(count) => format!("about {count} tokens to embed (estimated)"),
         Tokens::Unknown { chars } => {
             format!("{chars} characters to embed; the tokens are known after the first sync")
         }
+    };
+    let cost = if preview.remote {
+        format!(
+            "\n{}.",
+            consent::cost_text(preview.tokens.count(), preview.price_per_million)
+        )
+    } else {
+        String::new()
     };
     format!(
         "Dry run: nothing was changed and no model was called.\n\
          Files: {} reused, {} new.\n\
          Passages: {} reused, {} new.\n\
-         {tokens}.\n",
+         {tokens}.{cost}\n",
         preview.files_reused, preview.files_new, preview.passages_reused, preview.passages_new
     )
 }
@@ -223,6 +271,8 @@ mod tests {
             passages_reused: 3,
             passages_new: 4,
             tokens: Tokens::Counted(99),
+            remote: false,
+            price_per_million: None,
         };
         let value = to_json(&known);
         assert_eq!(value["files"]["new"], 1);

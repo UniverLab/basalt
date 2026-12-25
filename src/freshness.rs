@@ -59,7 +59,13 @@ pub fn refresh_in(
     }
     let pending = pending_in(root, env)?;
     let config = config::load_env(root, env)?;
-    if pending == 0 || pending > AUTO_SYNC_LIMIT || !model_is_current(&state, &config.embed)? {
+    // A remote service is asked only by `sync`: a question never sends changed passages.
+    let remote = config.embed.provider != "onnx";
+    if remote
+        || pending == 0
+        || pending > AUTO_SYNC_LIMIT
+        || !model_is_current(&state, &config.embed)?
+    {
         return Ok(Freshness {
             pending,
             ..Freshness::default()
@@ -72,7 +78,7 @@ pub fn refresh_in(
             ..Freshness::default()
         });
     };
-    let embedder = source.embedder(root, &config.embed, progress)?;
+    let embedder = source.embedder(root, env, &config.embed, progress)?;
     sync_locked_in(root, env, embedder, progress)?;
     Ok(Freshness {
         synced: pending,

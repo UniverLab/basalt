@@ -148,6 +148,9 @@ pub const MODEL_KEY: &str = "embedding_model";
 /// Key in the metadata that holds the passage settings the index was split with.
 pub const CHUNKING_KEY: &str = "chunking";
 
+/// Key in the metadata that holds the vector size the index was built for.
+pub const DIMENSIONS_KEY: &str = "embedding_dimensions";
+
 /// Counts of what a [`Store`] holds.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {

@@ -35,9 +35,6 @@ pub(crate) use chunking::{chunk_changed, Chunked};
 /// holds this lock only while it updates, so a manual sync waits out a short update.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-/// Passages per call to the embedder; each batch is stored before the next starts.
-const EMBED_BATCH: usize = 16;
-
 /// What a sync read, stored, embedded and skipped.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -83,10 +80,49 @@ pub fn sync_in(
     env: Option<&str>,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
+    sync_in_confirmed(root, env, false, progress)
+}
+
+/// Like [`sync_in`]. A remote service that is not this machine needs the person's
+/// confirmation first: `assume_yes` gives it (the `--yes` flag). Nothing is sent without it.
+pub fn sync_in_confirmed(
+    root: &Path,
+    env: Option<&str>,
+    assume_yes: bool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
+    confirm_remote(root, env, &config.embed, assume_yes, progress)?;
     let mut embedder = pipeline::embedder(root, &config.embed, progress)?;
     let runner = pipeline::pdf_runner()?;
     sync_with_runner_in(root, env, embedder.as_mut(), progress, &runner)
+}
+
+/// Asks before a sync sends text to a remote host that is not this machine.
+fn confirm_remote(
+    root: &Path,
+    env: Option<&str>,
+    embed: &config::Embed,
+    assume_yes: bool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
+    let Some(settings) = crate::embed::remote::settings_for(embed)? else {
+        return Ok(());
+    };
+    if !crate::consent::needs_consent(&settings.base_url) {
+        return Ok(());
+    }
+    let preview = crate::preview::preview(root, env)?;
+    let tokens = preview.tokens.count();
+    crate::consent::for_sync(
+        root,
+        env,
+        &settings,
+        tokens,
+        embed.price_per_million_tokens,
+        assume_yes,
+        progress,
+    )
 }
 
 /// Like [`sync`], with the embedder given by the caller. Tests use this with a fake.
@@ -160,7 +196,12 @@ fn sync_locked_with(
     runner: &PdfRunner,
 ) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
-    let (mut store, rebuilt) = pipeline::open_for_sync(&state_dir(root, env))?;
+    if embedder.dimensions() == 0 {
+        // A remote service whose size was not configured tells it in its first answer.
+        embedder.embed_passages(&[" "])?;
+    }
+    let (mut store, rebuilt) =
+        pipeline::open_for_sync_sized(&state_dir(root, env), embedder.dimensions())?;
     let source = pipeline::source(root, &config.source);
     let parser = pipeline::parser(root, runner);
     let chunker = pipeline::chunker();
@@ -180,6 +221,11 @@ fn sync_locked_with(
         progress,
     )?;
     report.rebuilt = rebuilt;
+    if let Some(tokens) = embedder.service_tokens().filter(|count| *count > 0) {
+        progress(Progress::Notice {
+            text: format!("The service reported {tokens} tokens for the texts it embedded."),
+        });
+    }
     Ok(report)
 }
 
@@ -295,7 +341,7 @@ fn sentence_vectors(
     let dimensions = embedder.dimensions();
     let (found, missing, damaged) = split_cached(cache, &borrowed, provider, model, dimensions)?;
     let mut vectors: HashMap<String, Vec<f32>> = found.into_iter().collect();
-    for batch in missing.chunks(EMBED_BATCH) {
+    for batch in missing.chunks(embedder.batch_size()) {
         let texts: Vec<&str> = batch.iter().map(|(_, text)| *text).collect();
         let made = embedder.embed_passages(&texts)?;
         if made.len() != batch.len() {
@@ -643,7 +689,7 @@ fn embed_batches(
     let started = Instant::now();
     let dimensions = embedder.dimensions();
     let mut done = 0;
-    for batch in missing.chunks(EMBED_BATCH) {
+    for batch in missing.chunks(embedder.batch_size()) {
         let texts: Vec<&str> = batch.iter().map(|(_, text)| *text).collect();
         let vectors = embedder.embed_passages(&texts)?;
         if vectors.len() != batch.len() {

@@ -10,6 +10,7 @@ use super::{
     Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, CONTEXTS, MODES, PROVIDERS,
     SOURCE_TYPES, STORE_TYPES, STRATEGIES, UNITS,
 };
+use crate::embed::remote::{self, OPENAI_URL};
 use crate::error::{Error, Result};
 use crate::registry;
 use crate::rerank::RERANKERS;
@@ -283,7 +284,14 @@ fn embed(path: &Path, table: &Table) -> Result<Embed> {
         path,
         "[embed]",
         table,
-        &["provider", "model", "api_key_env"],
+        &[
+            "provider",
+            "model",
+            "api_key_env",
+            "base_url",
+            "dimensions",
+            "price_per_million_tokens",
+        ],
     )?;
     let defaults = Config::default().embed;
     let provider = choice(path, "embed", table, "provider", PROVIDERS, false, "onnx")?;
@@ -300,11 +308,72 @@ fn embed(path: &Path, table: &Table) -> Result<Embed> {
             ));
         }
     }
-    Ok(Embed {
+    let base_url = text(path, "embed", table, "base_url")?;
+    let dimensions = count(path, "embed", table, "dimensions")?;
+    if dimensions == Some(0) {
+        return Err(fail(path, "[embed] dimensions must be at least 1"));
+    }
+    let price_per_million_tokens = price(path, table)?;
+    let embed = Embed {
         provider,
         model,
         api_key_env,
-    })
+        base_url,
+        dimensions,
+        price_per_million_tokens,
+    };
+    check_provider(path, &embed)?;
+    Ok(embed)
+}
+
+/// `price_per_million_tokens`: a number, 0 or more.
+fn price(path: &Path, table: &Table) -> Result<Option<f64>> {
+    match table.get("price_per_million_tokens") {
+        None => Ok(None),
+        Some(Value::Float(f)) if *f >= 0.0 && f.is_finite() => Ok(Some(*f)),
+        Some(Value::Integer(n)) if *n >= 0 => Ok(Some(*n as f64)),
+        Some(_) => Err(wrong(
+            path,
+            "embed",
+            "price_per_million_tokens",
+            "a price, 0 or more",
+        )),
+    }
+}
+
+/// The keys that only some providers take, and the address rules of the remote ones.
+fn check_provider(path: &Path, embed: &Embed) -> Result<()> {
+    if embed.provider == "onnx" {
+        if embed.base_url.is_some() {
+            return Err(fail(
+                path,
+                "[embed] base_url applies to openai and ollama only",
+            ));
+        }
+        if embed.dimensions.is_some() {
+            return Err(fail(path, "[embed] dimensions applies to openai only"));
+        }
+        return Ok(());
+    }
+    if embed.provider == "ollama" && embed.dimensions.is_some() {
+        return Err(fail(path, "[embed] dimensions applies to openai only"));
+    }
+    let is_default_openai = embed.provider == "openai"
+        && embed
+            .base_url
+            .as_deref()
+            .is_none_or(|url| url.trim_end_matches('/') == OPENAI_URL);
+    if is_default_openai && embed.api_key_env.is_none() {
+        return Err(fail(
+            path,
+            "[embed] api_key_env is required for the default OpenAI address; name the variable that holds the key",
+        ));
+    }
+    if let Some(url) = &embed.base_url {
+        remote::check_address(url)
+            .map_err(|message| fail(path, format!("[embed] base_url: {message}")))?;
+    }
+    Ok(())
 }
 
 /// A variable name: letters, digits and `_`, not starting with a digit.

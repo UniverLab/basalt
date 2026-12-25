@@ -21,7 +21,7 @@ pub const CONFIG_FILE: &str = "basalt.toml";
 /// Values a `type` or `provider` key accepts in this version.
 pub const SOURCE_TYPES: &[&str] = &["local"];
 pub const STORE_TYPES: &[&str] = &["sqlite"];
-pub const PROVIDERS: &[&str] = &["onnx"];
+pub const PROVIDERS: &[&str] = &["onnx", "openai", "ollama"];
 pub const MODES: &[&str] = &["words", "meaning", "hybrid"];
 /// Values `[chunk] strategy` and `[chunk] unit` accept.
 pub const STRATEGIES: &[&str] = &["markdown", "recursive", "fixed", "semantic"];
@@ -54,8 +54,12 @@ pub const TEMPLATE: &str = "\
 # context = \"none\"                # none or headings: title and heading path before each passage
 
 [embed]
-# provider = \"onnx\"               # how the meaning vectors are made; only onnx for now
+# provider = \"onnx\"               # onnx (on this machine), openai or ollama (may send text out)
 # model = \"intfloat/multilingual-e5-small\"  # changing it makes query refuse until sync runs again
+# base_url = \"https://api.openai.com/v1\"  # openai and ollama only; ollama default http://localhost:11434
+# api_key_env = \"OPENAI_API_KEY\"          # name of the variable holding the key; never the key
+# dimensions = 1536                # openai only: vector size; without it the first answer decides
+# price_per_million_tokens = 0.02  # optional: sync shows the estimated cost in US dollars
 
 [store]
 # type = \"sqlite\"                 # where the index is kept; only sqlite for now
@@ -149,15 +153,24 @@ impl Chunk {
 }
 
 /// `[embed]`: the model that makes the meaning vectors.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Embed {
     pub provider: String,
     /// Name of the embedding model; see [`crate::embed::MODEL_ID`].
     pub model: String,
     /// Name of the environment variable that holds the provider's API key. Only the name is
-    /// written in the file; no stage reads the variable yet.
+    /// written in the file; the key itself is read from the environment when it is needed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// Address of the service for `openai` and `ollama`. `None` for `onnx`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Vector size of `openai` when set; otherwise the first answer decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<usize>,
+    /// Price per million tokens in US dollars, for the estimated cost. `None` means unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_per_million_tokens: Option<f64>,
 }
 
 /// `[store]`: where the index is kept.
@@ -208,6 +221,9 @@ impl Default for Config {
                 provider: "onnx".to_owned(),
                 model: MODEL_ID.to_owned(),
                 api_key_env: None,
+                base_url: None,
+                dimensions: None,
+                price_per_million_tokens: None,
             },
             store: Store {
                 kind: "sqlite".to_owned(),

@@ -138,7 +138,7 @@ basalt-rag query "calibracion" --mode words --json
 basalt-rag query "calibracion" --no-sync
 ```
 
-Before it answers, `query` looks for files that changed since the last `sync`. If up to 20 changed, it syncs them first and says so on stderr. If there are more, it answers from the index as it is and says how many files are waiting and that `basalt-rag sync` updates them. If another sync is running in the collection, `query` waits about 2 seconds and then answers from the index as it is. `--no-sync` skips the check. The check compares names, sizes and times; it reads no file that did not change, so a query over an unchanged folder adds no noticeable delay.
+Before it answers, `query` looks for files that changed since the last `sync`. If up to 20 changed, it syncs them first and says so on stderr. If there are more, it answers from the index as it is and says how many files are waiting and that `basalt-rag sync` updates them. If another sync is running in the collection, `query` waits about 2 seconds and then answers from the index as it is. `--no-sync` skips the check. With a remote `[embed]` provider `query` never syncs: it answers from the index and says how many files wait for `basalt-rag sync`, because only `sync` sends passages to a service. The check compares names, sizes and times; it reads no file that did not change, so a query over an unchanged folder adds no noticeable delay.
 
 `--mode` chooses the search:
 
@@ -314,8 +314,12 @@ unit = "chars"                # chars, or tokens of the embedding model
 # context = "none"              # none or headings: title and heading path before each passage
 
 [embed]
-provider = "onnx"             # only onnx for now
+provider = "onnx"             # onnx (this machine), openai or ollama (the text may leave the machine)
 model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vectors
+# base_url = "https://api.openai.com/v1"  # openai and ollama only; ollama default http://localhost:11434
+# api_key_env = "OPENAI_API_KEY" # openai: required for the default address; the variable holds the key
+# dimensions = 1536            # openai only: vector size; without it the first answer decides
+# price_per_million_tokens = 0.02  # optional: the cost in US dollars that sync and sync --dry-run estimate
 
 [store]
 type = "sqlite"               # only sqlite for now
@@ -330,11 +334,19 @@ rerank_candidates = 50        # how many results of the chosen mode the second p
 [eval]                        # no keys yet
 ```
 
+### Remote embedding services
+
+`provider = "openai"` and `provider = "ollama"` send the text of the passages, and the question of each search, to the address `base_url` names. With `ollama` on this machine (`localhost`, an address in 127.0.0.0/8 or `::1`) nothing leaves the machine and nothing is asked. A Unix socket address is not supported yet and is refused. For any other address `sync` first says which host will receive the text and how many tokens it is, and asks `Send ... ? [y/N]`. The tokens of these services are estimated as characters divided by four, and the notice says so. The cost is tokens over a million times `price_per_million_tokens`, in US dollars, shown with four decimals and labelled estimated; without that price the notice says `cost unknown: set price_per_million_tokens`. `sync --yes` confirms without asking; without a terminal and without `--yes` nothing is sent and the command fails saying so.
+
+The answer is recorded in `.basalt/consent.json` as the host and the model. A later `sync` to the same host and model prints one line and goes on; a new host or a changed model asks again. `query`, `eval` and `mcp` send only the question, and refuse a remote service that no `sync` has confirmed for this collection's host and model: they say `run sync first`. The address `http` is accepted only for this machine; anything else needs `https`. The API key is never written in `basalt.toml` or the index, and a missing variable is an error that names it.
+
+Passages go in batches of 64 texts. `watch` does not send to a remote service: it keeps only local collections up to date. A rate limit (429), a timeout (408), a server failure (5xx) or a dropped connection is retried after 1, 2, 4, 8 and 16 seconds, or the server's `Retry-After` when that is longer, up to 60 seconds; after five retries `sync` stops and the passages already embedded stay in the cache, so the next `sync` carries on. Other errors are not retried. An answer of another vector size than the index is refused before anything is written. Without `dimensions` the size is taken from the first answer and recorded in the index; changing the size makes the next `sync` embed every passage again. The `e5` prefixes are used only with the local model.
+
 `respect_gitignore` is `false` by default, so files that git ignores are indexed. Set it to `true` to leave them out as well. `alpha` at 0.5 is the even split of hybrid search; words get the rest. Words and meaning searches ignore it.
 
 `rerank = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"` adds a second pass: a cross-encoder reads the question with each of the best `rerank_candidates` results and orders them by its score, with the previous place kept. It reads the passage each result matched: with `[chunk] parent = true` that is the small passage, not the whole parent, and a text longer than the model takes is cut at its end. The model is about 471 MB and runs on this machine; `sync` or `query` says its size and downloads it on first use (`sync` fetches it before it indexes), and the MCP server never downloads it: without the file it answers without the second pass and says so in `notice`. `query --no-rerank` leaves the second pass out for one search. Each result then shows `rerank_score` and `previous_rank` in the JSON. It is off by default.
 
-An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. No stage reads the variable yet, so a missing variable is not reported yet.
+An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. A missing variable is an error that names it, before any text is sent.
 
 `chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. `embed.model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
 

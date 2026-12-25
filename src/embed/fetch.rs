@@ -7,7 +7,9 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
@@ -185,5 +187,99 @@ impl RemoveOnDrop {
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// A web address split into the parts the remote embedding services need. Read from its
+/// text; names are not resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub scheme: String,
+    /// The host as written; an IPv6 address keeps its brackets.
+    pub host: String,
+    /// The port, when the address writes one.
+    pub port: Option<u16>,
+}
+
+/// Splits `text` as a web address, or `None` when it is not one.
+#[must_use]
+pub fn split_address(text: &str) -> Option<Address> {
+    let url = reqwest::Url::parse(text).ok()?;
+    Some(Address {
+        scheme: url.scheme().to_owned(),
+        host: url.host_str()?.to_owned(),
+        port: url.port(),
+    })
+}
+
+/// What a service answered to one request.
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    /// The `Retry-After` of the answer, in seconds, when it gave a number.
+    pub retry_after: Option<u64>,
+    /// The body, or `None` when it could not be read to the end.
+    pub body: Option<String>,
+}
+
+/// Why a request got no answer.
+#[derive(Debug)]
+pub enum PostError {
+    /// The connection timed out, was refused or was dropped: worth asking again.
+    Dropped,
+    /// Any other failure, with the reason; it is not retried.
+    Failed(String),
+}
+
+/// The client of the JSON requests the remote embedding services take.
+pub struct JsonClient(reqwest::blocking::Client);
+
+impl JsonClient {
+    /// A client whose requests give up after `timeout`.
+    pub fn new(timeout: Duration) -> Result<Self> {
+        reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map(Self)
+            .map_err(|err| Error::Network {
+                message: err.to_string(),
+            })
+    }
+
+    /// Sends `payload` as JSON to `url`, with `bearer` as the authorization when it is given.
+    pub fn post(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        payload: Vec<u8>,
+    ) -> std::result::Result<Reply, PostError> {
+        let mut request = self
+            .0
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(payload);
+        if let Some(key) = bearer {
+            request = request.header(AUTHORIZATION, format!("Bearer {key}"));
+        }
+        match request.send() {
+            Err(err) if err.is_timeout() || err.is_connect() || err.is_request() => {
+                Err(PostError::Dropped)
+            }
+            Err(err) => Err(PostError::Failed(format!(
+                "the embedding service could not be reached: {err}"
+            ))),
+            Ok(response) => {
+                let retry_after = response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|text| text.trim().parse::<u64>().ok());
+                Ok(Reply {
+                    status: response.status().as_u16(),
+                    retry_after,
+                    body: response.text().ok(),
+                })
+            }
+        }
     }
 }

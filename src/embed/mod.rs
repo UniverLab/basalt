@@ -8,6 +8,7 @@ pub mod fake;
 pub mod fetch;
 pub mod onnx;
 pub mod ort_runtime;
+pub mod remote;
 
 use std::path::Path;
 
@@ -33,6 +34,14 @@ pub trait Embedder {
     fn embed_query(&mut self, text: &str) -> Result<Vec<f32>>;
     /// How many tokens of the model's tokenizer `text` takes.
     fn count_tokens(&self, text: &str) -> Result<usize>;
+    /// Tokens a remote service reported in its answers so far; `None` for a local model.
+    fn service_tokens(&self) -> Option<usize> {
+        None
+    }
+    /// Texts sent to the model in one call. Sync and the index writer work in these batches.
+    fn batch_size(&self) -> usize {
+        16
+    }
 }
 
 /// Measures text in tokens of an embedder's tokenizer: the unit of `[chunk] unit = "tokens"`.
@@ -96,10 +105,12 @@ pub fn load(
 /// Gives the embedder a search or a sync needs, for the collection at `root`. The
 /// returned embedder lives as long as the source is kept or until the next call.
 pub trait EmbedderSource {
-    /// The embedder for the model that `embed` names, for the collection at `root`.
+    /// The embedder for the model that `embed` names, for the collection at `root` and its
+    /// environment `env` (`None` outside any environment).
     fn embedder(
         &mut self,
         root: &Path,
+        env: Option<&str>,
         embed: &crate::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<&mut dyn Embedder>;
@@ -116,21 +127,28 @@ impl EmbedderSource for FreshLoader {
     fn embedder(
         &mut self,
         root: &Path,
+        env: Option<&str>,
         embed: &crate::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<&mut dyn Embedder> {
-        let loaded = load_for_collection(root, embed, progress)?;
+        let loaded = load_for_collection(root, env, embed, progress)?;
         Ok(self.held.insert(loaded).as_mut())
     }
 }
 
-/// Loads the embedder that the `basalt.toml` of `root` names, fetching its files into the
-/// Basalt home folder first.
+/// Loads the embedder that the `basalt.toml` of `root` names. `onnx` fetches its files into
+/// the Basalt home folder first; `openai` and `ollama` need no files, only their settings
+/// and, when named, the API key from the environment.
 pub fn load_for_collection(
     root: &Path,
+    env: Option<&str>,
     embed: &crate::config::Embed,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Box<dyn Embedder + Send>> {
+    if let Some(settings) = remote::settings_for(embed)? {
+        require_consent(root, env, &settings.base_url, &embed.model)?;
+        return Ok(Box::new(remote::RemoteEmbedder::new(settings)?));
+    }
     let embedder = load(
         &default_home()?,
         &root.join(crate::config::CONFIG_FILE),
@@ -139,6 +157,23 @@ pub fn load_for_collection(
         progress,
     )?;
     Ok(Box::new(embedder))
+}
+
+/// Refuses to send a question to a remote host that no `sync` has confirmed for this
+/// collection. This machine needs no confirmation.
+fn require_consent(root: &Path, env: Option<&str>, base_url: &str, model: &str) -> Result<()> {
+    if !crate::consent::needs_consent(base_url) {
+        return Ok(());
+    }
+    let host = crate::consent::host_of(base_url);
+    let state = root.join(crate::init::INDEX_DIR);
+    let record = crate::consent::Consent::load(&state)?;
+    if record.is_granted(crate::consent::key_of(env), &host, model) {
+        return Ok(());
+    }
+    Err(Error::Model(format!(
+        "sending the question to {host} ({model}) has not been confirmed for this collection; run sync first"
+    )))
 }
 
 #[cfg(test)]

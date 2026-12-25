@@ -365,3 +365,48 @@ fn parent_and_context_are_part_of_the_chunking_text() {
     assert!(text.contains(";parent=true"), "{text}");
     assert!(text.contains(";context=headings"), "{text}");
 }
+
+#[test]
+fn openai_settings_load_with_their_address_size_and_price() {
+    let dir = write_config(
+        "[embed]\nprovider = \"openai\"\nmodel = \"text-embedding-3-small\"\napi_key_env = \"OPENAI_API_KEY\"\ndimensions = 512\nprice_per_million_tokens = 0.02\n",
+    );
+    let loaded = config::load(dir.path()).expect("valid");
+    assert_eq!(loaded.embed.provider, "openai");
+    assert_eq!(loaded.embed.dimensions, Some(512));
+    assert_eq!(loaded.embed.price_per_million_tokens, Some(0.02));
+    assert_eq!(
+        loaded.embed.base_url, None,
+        "the default address is not written"
+    );
+}
+
+#[test]
+fn ollama_takes_a_local_address_and_no_key() {
+    let dir = write_config(
+        "[embed]\nprovider = \"ollama\"\nmodel = \"nomic-embed-text\"\nbase_url = \"http://127.0.0.1:11434\"\n",
+    );
+    assert!(config::load(dir.path()).is_ok());
+}
+
+#[test]
+fn the_default_openai_address_needs_a_key_variable_name() {
+    let message = load_error("[embed]\nprovider = \"openai\"\nmodel = \"m\"\n");
+    assert!(message.contains("api_key_env"), "{message}");
+}
+
+#[test]
+fn plain_http_is_refused_for_a_remote_address() {
+    let message = load_error(
+        "[embed]\nprovider = \"ollama\"\nmodel = \"m\"\nbase_url = \"http://ollama.example.com\"\n",
+    );
+    assert!(message.contains("https"), "{message}");
+}
+
+#[test]
+fn onnx_refuses_an_address_and_zero_dimensions_are_refused() {
+    let address = load_error("[embed]\nbase_url = \"https://example.com\"\n");
+    assert!(address.contains("base_url"), "{address}");
+    let zero = load_error("[embed]\nprovider = \"openai\"\napi_key_env = \"K\"\ndimensions = 0\n");
+    assert!(zero.contains("dimensions"), "{zero}");
+}

@@ -207,7 +207,7 @@ pub fn sync_in(
     let mut printer = ProgressPrinter::default();
     let progress: &mut dyn FnMut(Progress) = &mut |event| printer.print(&event);
     let embed = crate::config::load_env(&folder, env)?.embed;
-    let embedder = source.embedder(&folder, &embed, progress)?;
+    let embedder = source.embedder(&folder, env, &embed, progress)?;
     let report = crate::sync::sync_with_in(&folder, env, embedder, progress)?;
     Ok(json!({
         "collection": name,

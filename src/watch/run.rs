@@ -242,6 +242,13 @@ pub fn production_loader(
     root: &Path,
     embed: &config::Embed,
 ) -> Result<Box<dyn crate::embed::Embedder>> {
+    // Watching sends nothing to a remote service: its collections are synced by hand.
+    if embed.provider != "onnx" {
+        return Err(crate::error::Error::Config {
+            path: root.join(config::CONFIG_FILE),
+            message: "watch keeps only local collections up to date; run `basalt-rag sync` for a remote one".to_owned(),
+        });
+    }
     pipeline::embedder(root, embed, &mut |_| {})
 }
 

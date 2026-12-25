@@ -29,6 +29,7 @@ impl ProgressPrinter {
                 let left = eta_secs.map_or(String::new(), |secs| format!(", about {secs} s left"));
                 eprintln!("Embedded {done} of {total} passages{left}.");
             }
+            Progress::Notice { text } => eprintln!("{text}"),
         }
     }
 }

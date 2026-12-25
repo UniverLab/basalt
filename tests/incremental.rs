@@ -106,6 +106,7 @@ impl<F: FnMut() -> Result<Box<dyn Embedder>>> EmbedderSource for Source<F> {
     fn embedder(
         &mut self,
         _root: &Path,
+        _env: Option<&str>,
         _embed: &basalt_rag::config::Embed,
         _progress: &mut dyn FnMut(basalt_rag::Progress),
     ) -> Result<&mut dyn Embedder> {

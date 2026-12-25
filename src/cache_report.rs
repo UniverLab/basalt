@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::{self, Cache, Freed, StageSize, PARSE, VECTOR};
 use crate::config;
-use crate::contract::MODEL_KEY;
+use crate::contract::{DIMENSIONS_KEY, MODEL_KEY};
 use crate::embed::DIMENSIONS;
 use crate::error::Result;
 use crate::index::index_file;
@@ -60,8 +60,12 @@ pub fn kept_entries(root: &Path) -> Result<HashSet<(String, String)>> {
             }
         }
         if let Some(model) = store.meta_get(MODEL_KEY)? {
+            let dims = store
+                .meta_get(DIMENSIONS_KEY)?
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(DIMENSIONS);
             for hash in store.cached_hashes(&model)? {
-                let key = cache::vector_key(&hash, &settings.embed.provider, &model, DIMENSIONS);
+                let key = cache::vector_key(&hash, &settings.embed.provider, &model, dims);
                 keep.insert((VECTOR.to_owned(), key));
             }
         }

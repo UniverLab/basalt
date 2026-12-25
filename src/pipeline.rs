@@ -27,6 +27,9 @@ pub fn embedder(
     embed: &config::Embed,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Box<dyn Embedder>> {
+    if let Some(settings) = embed::remote::settings_for(embed)? {
+        return Ok(Box::new(embed::remote::RemoteEmbedder::new(settings)?));
+    }
     let home = embed::default_home()?;
     let loaded = embed::load(
         &home,
@@ -107,6 +110,14 @@ pub fn open_existing(state: &Path) -> Result<Box<dyn Store>> {
 /// was rebuilt.
 pub fn open_for_sync(state: &Path) -> Result<(Box<dyn Store>, bool)> {
     let (index, rebuilt) = Index::open_for_sync_in(state)?;
+    Ok((Box::new(index), rebuilt))
+}
+
+/// Like [`open_for_sync`], and makes the vectors `dims` values long. A size change forgets
+/// the model in the index, so the sync embeds every passage again.
+pub fn open_for_sync_sized(state: &Path, dims: usize) -> Result<(Box<dyn Store>, bool)> {
+    let (mut index, rebuilt) = Index::open_for_sync_in(state)?;
+    index.fit_dimensions(dims)?;
     Ok((Box::new(index), rebuilt))
 }
 

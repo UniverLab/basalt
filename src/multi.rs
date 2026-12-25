@@ -156,7 +156,7 @@ fn search_one(
     } else {
         let embed = config::load_env(root, env)?.embed;
         verify_model_in(&embed, &state_dir(root, env))?;
-        let embedder = source.embedder(root, &embed, progress)?;
+        let embedder = source.embedder(root, env, &embed, progress)?;
         query_with(
             root,
             env,

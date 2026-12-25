@@ -5,18 +5,47 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::embed::DIMENSIONS;
 use crate::error::Result;
 
 /// Metadata keys are part of the contract: the store keeps them, the stages name them.
-pub use crate::contract::{CHUNKING_KEY, MODEL_KEY};
+pub use crate::contract::{CHUNKING_KEY, DIMENSIONS_KEY, MODEL_KEY};
 
-/// Creates the vector table and the metadata table if they are missing.
-pub fn create_tables(conn: &Connection) -> Result<()> {
+/// Creates the vector table for `dims` values and the metadata table if they are missing.
+/// The size is recorded the first time; an existing table keeps its size.
+pub fn create_tables(conn: &Connection, dims: usize) -> Result<()> {
+    create_meta(conn)?;
     conn.execute_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         CREATE VIRTUAL TABLE IF NOT EXISTS passage_vectors USING vec0(embedding float[{DIMENSIONS}]);"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS passage_vectors USING vec0(embedding float[{dims}]);"
     ))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+        params![DIMENSIONS_KEY, dims.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Creates the metadata table if it is missing.
+pub fn create_meta(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
+/// The vector size the index was built for, if it was recorded.
+pub fn stored_dimensions(conn: &Connection) -> Result<Option<usize>> {
+    Ok(stored_meta(conn, DIMENSIONS_KEY)?.and_then(|text| text.parse().ok()))
+}
+
+/// Replaces the vector table with one of `dims` values, and forgets the model so that the
+/// next sync embeds every passage again. Used when the model's vector size differs.
+pub fn replace_vector_table(conn: &Connection, dims: usize) -> Result<()> {
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS passage_vectors;
+         CREATE VIRTUAL TABLE passage_vectors USING vec0(embedding float[{dims}]);"
+    ))?;
+    set_meta(conn, DIMENSIONS_KEY, &dims.to_string())?;
+    conn.execute("DELETE FROM meta WHERE key = ?1", params![MODEL_KEY])?;
     Ok(())
 }
 

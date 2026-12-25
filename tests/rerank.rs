@@ -235,6 +235,7 @@ impl EmbedderSource for Fake {
     fn embedder(
         &mut self,
         _root: &Path,
+        _env: Option<&str>,
         _embed: &config::Embed,
         _progress: &mut dyn FnMut(Progress),
     ) -> basalt_rag::Result<&mut dyn basalt_rag::embed::Embedder> {

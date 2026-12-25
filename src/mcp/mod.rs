@@ -52,13 +52,14 @@ impl EmbedderSource for CachedLoader {
     fn embedder(
         &mut self,
         root: &Path,
+        env: Option<&str>,
         embed: &crate::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Outcome<&mut dyn Embedder> {
         let model = embed.model.clone();
         let current = self.held.as_ref().is_some_and(|(held, _)| *held == model);
         if !current {
-            self.held = Some((model, load_for_collection(root, embed, progress)?));
+            self.held = Some((model, load_for_collection(root, env, embed, progress)?));
         }
         let (_, embedder) = self
             .held

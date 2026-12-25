@@ -75,7 +75,12 @@ impl Embedder for Lazy {
     }
 
     fn dimensions(&self) -> usize {
-        DIMENSIONS
+        // A remote service without a configured size tells it in its first answer.
+        if self.embed.provider == "onnx" {
+            DIMENSIONS
+        } else {
+            self.embed.dimensions.unwrap_or(0)
+        }
     }
 
     fn embed_passages(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
@@ -113,6 +118,9 @@ mod tests {
             provider: "local".to_owned(),
             model: "test-model".to_owned(),
             api_key_env: None,
+            base_url: None,
+            dimensions: None,
+            price_per_million_tokens: None,
         }
     }
 
