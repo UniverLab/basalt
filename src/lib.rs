@@ -13,6 +13,7 @@
     )
 )]
 
+pub mod canopy;
 pub mod chunk;
 pub mod collections;
 pub mod config;
@@ -21,6 +22,7 @@ pub mod error;
 pub mod eval;
 pub mod freshness;
 pub mod fuse;
+pub mod import;
 pub mod index;
 pub mod init;
 pub mod lock;

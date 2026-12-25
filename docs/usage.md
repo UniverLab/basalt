@@ -188,6 +188,23 @@ It runs the three modes (`words`, `meaning`, `hybrid`) and reports, for each one
 
 Recall is the share of the expected sources found in the first k results. MRR is the mean of 1 divided by the rank of the first relevant result. nDCG rewards relevant results that rank higher, against a perfect ordering.
 
+## Import from Canopy
+
+Canopy 4.0 no longer searches documents itself. `import canopy` moves each folder Canopy indexed into Basalt, so no folder is lost.
+
+```sh
+basalt-rag import canopy --dry-run   # show the plan, change nothing
+basalt-rag import canopy             # show the plan and ask before doing anything
+basalt-rag import canopy --yes       # do it without asking
+```
+
+- Each folder in Canopy's `rag_personal_dirs` becomes a collection, named after the folder (`papers-2` when the name is taken).
+- Canopy's exclusions in `~/.canopy/ragignore` carry over to every new collection, written to its `.ragignore`. Only plain names and extensions translate, such as `drafts`, `~$` or `\.tmp$`. Any other regular expression is listed with its reason and is not carried over.
+- Folders that are missing, already collections, or already have a `basalt.toml` are reported and skipped. Running the command again is harmless.
+- Canopy's files are only read. Canopy does not need to be running, or installed.
+- Canopy's vectors are not reused: every document is read and embedded again. The command says so, gives a rough duration before it starts (from the file count, at about 30 files a minute), and prints the real pace while it runs. The first run also downloads the model.
+- With no Canopy configuration, it says so and exits without error.
+
 ## Agents
 
 An agent reads your collections through MCP, with one entry in its configuration and no daemon to run. Print the entry for your client:

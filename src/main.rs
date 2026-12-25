@@ -14,13 +14,16 @@
 )]
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::SystemTime;
 
+use basalt_rag::canopy;
 use basalt_rag::chunk::Passage;
 use basalt_rag::embed::{load_for_collection, FreshLoader};
 use basalt_rag::eval::{self, QA_FILE};
+use basalt_rag::import;
 use basalt_rag::mcp::config::{config_text, Client};
 use basalt_rag::mcp::{serve_stdio, CachedLoader};
 use basalt_rag::progress::ProgressPrinter;
@@ -30,7 +33,7 @@ use basalt_rag::{
     collection_root, collections, error_json, multi, problem_error_json, sync, to_json,
     CollectionHit, Error, Freshness, InitOutcome, Mode, Result,
 };
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
@@ -55,6 +58,19 @@ enum Command {
     },
     /// Read the Markdown, text and PDF files of the collection and bring the index up to date
     Sync,
+    /// Start a collection in each folder Canopy indexes, carry its exclusions over and sync
+    /// them. Reads Canopy's folder only and asks before doing anything. Safe to run again.
+    Import {
+        /// What to import from
+        #[arg(value_enum)]
+        source: Source,
+        /// Do not ask; start the import at once
+        #[arg(long)]
+        yes: bool,
+        /// Only show the plan; change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Say whether the collection is ready, out of date or broken, and what to do about it.
     /// Changes nothing and downloads nothing; exits 1 only when it is broken.
     Status {
@@ -130,6 +146,13 @@ enum Command {
     },
 }
 
+/// Where `import` reads from.
+#[derive(Clone, Copy, ValueEnum)]
+enum Source {
+    /// Canopy's personal document folders, in `~/.canopy`
+    Canopy,
+}
+
 #[derive(Subcommand)]
 enum CollectionsAction {
     /// Remove a collection's registration. Its folder and its index are kept.
@@ -183,6 +206,11 @@ fn run(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init { path, name } => cmd_init(path, name.as_deref()).map(|()| ExitCode::SUCCESS),
         Command::Sync => cmd_sync().map(|()| ExitCode::SUCCESS),
+        Command::Import {
+            source: Source::Canopy,
+            yes,
+            dry_run,
+        } => cmd_import(yes, dry_run).map(|()| ExitCode::SUCCESS),
         Command::Status { json } => cmd_status(json),
         Command::InternalPdfExtract { path } => basalt_rag::pdf::child::run_child(&path)
             .map_err(Error::Internal)
@@ -274,6 +302,53 @@ fn cmd_sync() -> Result<()> {
     }
     println!("{}", sync_summary(&report));
     Ok(())
+}
+
+fn cmd_import(yes: bool, dry_run: bool) -> Result<()> {
+    let Some(canopy_dir) = canopy::default_dir() else {
+        return Err(Error::Internal(
+            "the home folder could not be found".to_owned(),
+        ));
+    };
+    let mut registry = load_registry()?;
+    let Some(plan) = import::plan(&canopy_dir, &registry)? else {
+        println!("No Canopy configuration found, so there is nothing to import.");
+        println!("{}", import::NEXT_STEP);
+        return Ok(());
+    };
+    print!("{}", import::describe(&plan));
+    let estimate = import::estimate(&plan);
+    if !dry_run && estimate.collections > 0 {
+        print!("{}", import::sync_notice(estimate));
+        if yes || confirm()? {
+            let outcomes = import::apply(&plan, &mut registry, &mut |root| {
+                let mut printer = ProgressPrinter::default();
+                sync(root, &mut |event| printer.print(&event))
+            });
+            print!("{}", import::describe_outcomes(&outcomes));
+        } else {
+            println!("Nothing was changed.");
+        }
+    }
+    println!("{}", import::NEXT_STEP);
+    Ok(())
+}
+
+/// Asks a question on the terminal. Only `y` or `yes` counts as a yes; end of input is no.
+fn confirm() -> Result<bool> {
+    print!("Continue? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|source| Error::Io {
+            path: PathBuf::from("stdin"),
+            source,
+        })?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 fn cmd_status(json: bool) -> Result<ExitCode> {
