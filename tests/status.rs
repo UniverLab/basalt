@@ -105,7 +105,7 @@ fn a_different_passage_size_makes_the_collection_out_of_date() {
     let dir = synced_collection();
     fs::write(
         dir.path().join("basalt.toml"),
-        "max_passage_chars = 800\noverlap_chars = 100\n",
+        "[chunk]\nmax_passage_chars = 800\noverlap_chars = 100\n",
     )
     .expect("config rewritten");
     let home = TempDir::new().expect("home");
@@ -131,7 +131,11 @@ fn a_damaged_index_is_broken_and_exits_one() {
 #[test]
 fn a_config_that_does_not_parse_is_broken() {
     let dir = synced_collection();
-    fs::write(dir.path().join("basalt.toml"), "max_passage_chars = \n").expect("config broken");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "[chunk]\nmax_passage_chars = \n",
+    )
+    .expect("config broken");
     let home = TempDir::new().expect("home");
     let report = report_of(&dir, &home);
     assert_eq!(report.verdict(), Verdict::Broken);
@@ -216,8 +220,11 @@ fn an_index_made_with_another_model_is_out_of_date() {
 #[test]
 fn a_model_this_version_does_not_support_is_broken() {
     let dir = synced_collection();
-    fs::write(dir.path().join("basalt.toml"), "model = \"other/model\"\n")
-        .expect("config rewritten");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "[embed]\nmodel = \"other/model\"\n",
+    )
+    .expect("config rewritten");
     let home = TempDir::new().expect("home");
     let report = report_of(&dir, &home);
     assert_eq!(report.verdict(), Verdict::Broken);

@@ -25,9 +25,13 @@ impl SyncLock {
     /// Takes the lock, waiting up to `wait` for another process to let go.
     /// Returns `None` when the collection stayed busy for the whole wait.
     pub fn acquire(root: &Path, wait: Duration) -> Result<Option<Self>> {
-        let dir = root.join(INDEX_DIR);
-        fs::create_dir_all(&dir).map_err(|source| Error::Io {
-            path: dir.clone(),
+        Self::acquire_in(&root.join(INDEX_DIR), wait)
+    }
+
+    /// Like [`SyncLock::acquire`], for the lock kept in the state folder `dir`.
+    pub fn acquire_in(dir: &Path, wait: Duration) -> Result<Option<Self>> {
+        fs::create_dir_all(dir).map_err(|source| Error::Io {
+            path: dir.to_path_buf(),
             source,
         })?;
         let path = dir.join(LOCK_FILE);

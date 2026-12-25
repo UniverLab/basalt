@@ -37,17 +37,17 @@ The collection reads the `.md`, `.txt` and `.pdf` files under its folder and kee
 - A file you delete leaves the index on the next `sync`.
 - Hidden files and folders, `.git`, `node_modules`, `target` and `.basalt` are never indexed.
 - `.ragignore` at the collection root excludes files. It uses the same syntax as `.gitignore`, for example `drafts/` or `*.private.md`. A file that you add to it leaves the index on the next `sync`.
-- Files that git ignores are indexed unless `basalt.toml` sets `respect_gitignore = true`.
+- Files that git ignores are indexed unless `basalt.toml` sets `respect_gitignore = true` in `[source]`.
 
 `sync` ends with one line: how many files changed and were removed, how many passages were embedded, what the index holds, and which files were skipped and why.
 
 After an update of `basalt-rag`, an index made by the older version is upgraded in place the first time it is used, and your collection keeps answering. If it cannot be upgraded, the command says so, and the next `sync` builds the index again from the folder; nothing in the folder is changed. An index made by a newer version of `basalt-rag` is never changed: each command that needs it stops and asks you to update `basalt-rag`.
 
-`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While new passages are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable. If you stop a `sync` part way, the next one carries on: the passages already embedded are kept. Changing `model` makes the next `sync` embed every passage again.
+`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. Nothing about your documents leaves the machine. The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While new passages are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable. If you stop a `sync` part way, the next one carries on: the passages already embedded are kept. Changing `embed.model` makes the next `sync` embed every passage again.
 
 Only one `sync` runs in a collection at a time. A second one waits about 10 seconds, then stops with a `busy` error.
 
-Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `max_passage_chars`.
+Markdown is split by heading, then by paragraph. Code blocks and tables are not cut unless they alone are longer than `chunk.max_passage_chars`.
 
 PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` (or `page 3` when it is one page) where Markdown cites lines. Words split by a hyphen at a line end are joined. A header, footer or page number is left out when the same line repeats on at least half of the pages, in a document of three pages or more.
 
@@ -101,13 +101,13 @@ Before it answers, `query` looks for files that changed since the last `sync`. I
 
 `--mode` chooses the search:
 
-- `hybrid` (the default) combines the two searches below, so it finds both exact words and passages that mean the same thing, even in another language.
+- `hybrid` (the default, or the `mode` of `[retrieve]`) combines the two searches below, so it finds both exact words and passages that mean the same thing, even in another language.
 - `words` returns passages that contain every word. Case and accents are ignored, so `calibracion` finds `calibración`. It never loads the model, so it works offline without a download.
 - `meaning` returns the passages closest in meaning to the query.
 
-Each result shows its file (relative to the collection), its heading path, its lines (or its pages, for a PDF) and the text. `--limit N` sets how many passages are printed (default 5, at least 1).
+Each result shows its file (relative to the collection), its heading path, its lines (or its pages, for a PDF) and the text. `--limit N` sets how many passages are printed (at least 1). Without it, the count is `top_k` of `[retrieve]` in `basalt.toml`, which is 5 when the file does not set it.
 
-Meaning and hybrid search need the model that `sync` used. A query that has to sync changed files loads the model too, and downloads it if it is missing. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
+Meaning and hybrid search need the model that `sync` used. A query that has to sync changed files loads the model too, and downloads it if it is missing. If the model files are not in `~/.basalt` yet, they are fetched first, with the same messages as `sync`. If you change `embed.model` in `basalt.toml`, they refuse and name `sync`; run `basalt-rag sync` to embed the passages again, or use `--mode words` in the meantime.
 
 With `--json`, the output is one document:
 
@@ -150,10 +150,10 @@ What `status` looks for:
 
 - No index yet, before the first `sync`: `out of date`, fixed by `sync`.
 - A changed or new file, or a deleted one: `out of date`, fixed by `sync`.
-- An index made with another model, or with other `max_passage_chars` or `overlap_chars` than `basalt.toml` asks for: `out of date`, fixed by `sync`.
+- An index made with another model, or with other `chunk.max_passage_chars` or `chunk.overlap_chars` than `basalt.toml` asks for: `out of date`, fixed by `sync`.
 - An index made by an older version of Basalt: `out of date`, fixed by `sync`.
 - An index made by a newer version of Basalt: `broken`, fixed by updating `basalt-rag`. The index is readable, so it is not the "cannot be read" case below; it is left untouched.
-- A `basalt.toml` that does not parse, a `model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
+- A `basalt.toml` that does not parse, an `embed.model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
 - Files that were skipped, with the reason, and files that produced no passages (empty ones, for example): listed, but they do not change the verdict, which stays `ready`.
 
 `--json` prints the same content as one document, with `"version": 1`: `verdict` (`ready`, `out_of_date` or `broken`), `files`, `passages`, `pending`, `model` (`name` and `downloaded`), `index_bytes`, `models_bytes`, `last_sync` (seconds since 1970, or `null`), `skipped` and `empty_files`, and `problems`, each with its `verdict`, `message` and `fix`.
@@ -221,22 +221,49 @@ The printed text is the only thing written; Basalt does not change a client's fi
 The server has three tools:
 
 - `collections` lists the registered collections, with their files, passages and last sync.
-- `search` takes a `question`, optional `collections` (names from `collections`) and an optional `limit` from 1 to 10 (default 5). It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
+- `search` takes a `question`, optional `collections` (names from `collections`) and an optional `limit` from 1 to 10 (default: the `top_k` of `[retrieve]` in `basalt.toml`, 5 when it does not set one, and never more than 10). Its `mode` is the `mode` of `[retrieve]`, as `query` uses it. It returns the same document as `query --json`, with `omitted` (passages left out) and `notice`. Like `query`, it syncs a few changed files first and reports the rest as `pending_files`.
 - `sync` takes a `collection` and brings its index up to date.
 
 The tools never create, forget or reconfigure a collection, and they read only what is indexed. Passage text is quoted document text, and the notice says so: an agent treats it as content, not as instructions. An answer holds at most 10 passages, each cut to 1600 characters, and at most 12000 bytes of passages in all; passages past that are left out from the lowest rank and counted in `omitted`. The embedding model is loaded by the first search of a server and stays loaded while the server runs.
 
 ## Settings
 
+`basalt.toml` has one section per stage. A missing section or key takes its default, so an empty file works. `init` writes every key with its default in a comment.
+
 ```toml
-max_passage_chars = 1600  # longest passage, in characters
-overlap_chars = 200       # characters repeated at the start of the next passage
+[source]
+type = "local"                # where the files come from; only local for now
+respect_gitignore = false     # true also leaves out the files that .gitignore lists
+
+[parse]                       # no keys yet
+
+[chunk]
+max_passage_chars = 1600      # longest passage, in characters
+overlap_chars = 200           # characters repeated at the start of the next passage
+
+[embed]
+provider = "onnx"             # only onnx for now
 model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vectors
-respect_gitignore = false  # true also leaves out the files that .gitignore lists
+
+[store]
+type = "sqlite"               # only sqlite for now
+
+[retrieve]
+mode = "hybrid"               # words, meaning or hybrid (`query --mode` still sets it per search)
+alpha = 0.5                   # weight of meaning in hybrid search, from 0 to 1
+top_k = 5                     # passages a query prints, unless `query --limit` says otherwise
+
+[eval]                        # no keys yet
 ```
 
-`respect_gitignore` is `false` by default, so files that git ignores are indexed. Set it to `true` to leave them out as well.
+`respect_gitignore` is `false` by default, so files that git ignores are indexed. Set it to `true` to leave them out as well. `alpha` at 0.5 is the even split of hybrid search; words get the rest. Words and meaning searches ignore it.
 
-`max_passage_chars` must be above 0, and `overlap_chars` must be smaller than it. `model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `model` changed: it answers from the index, and meaning and hybrid search compare `model` with the index (see above).
+An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. No stage reads the variable yet, so a missing variable is not reported yet.
+
+`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `embed.model` must name `intfloat/multilingual-e5-small`, the only model this version supports; any other name stops `sync` with a `config` error. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
+
+`basalt-rag config` prints the settings the collection resolves to, as TOML text; `basalt-rag config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
+
+An environment replaces the `[source]` or `[store]` section (or both) of the file when you pass `--env NAME` to `sync`, `query`, `status`, `eval`, `config` or `mcp`. Write it as `[env.NAME.source]` or `[env.NAME.store]`, with `type` set, because the whole section is replaced and nothing is merged. Each environment keeps its own index in `.basalt/env/NAME/`, so syncing one never changes another. An unknown name stops the command and lists the names that exist. `local` is reserved, and `init` does not take `--env`.
 
 Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basalt.toml`.

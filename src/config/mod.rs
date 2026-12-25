@@ -1,0 +1,200 @@
+//! `basalt.toml`: the settings of one collection, and the search for its folder.
+//!
+//! The file has one section per stage. Each stage receives only its own section; the
+//! [`read`] module checks the file, [`env`] picks an environment and [`render`] prints the
+//! resolved settings.
+
+pub mod env;
+pub mod read;
+pub mod render;
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::embed::MODEL_ID;
+use crate::error::{Error, Result};
+
+/// File name that marks the root of a collection.
+pub const CONFIG_FILE: &str = "basalt.toml";
+
+/// Values a `type` or `provider` key accepts in this version.
+pub const SOURCE_TYPES: &[&str] = &["local"];
+pub const STORE_TYPES: &[&str] = &["sqlite"];
+pub const PROVIDERS: &[&str] = &["onnx"];
+pub const MODES: &[&str] = &["words", "meaning", "hybrid"];
+
+/// Commented file written by `init`. Every key shows its default.
+pub const TEMPLATE: &str = "\
+# basalt.toml: settings for this collection. A missing section or key takes its default,
+# so an empty file works too. Each commented line shows the default it stands for.
+
+[source]
+# type = \"local\"                  # where the files come from; only local for now
+# respect_gitignore = false        # true also leaves out the files that .gitignore lists
+
+[parse]                          # no keys yet
+
+[chunk]
+# max_passage_chars = 1600         # longest passage, in characters, before a long section is split
+# overlap_chars = 200              # characters repeated at the start of the next passage
+
+[embed]
+# provider = \"onnx\"               # how the meaning vectors are made; only onnx for now
+# model = \"intfloat/multilingual-e5-small\"  # changing it makes query refuse until sync runs again
+
+[store]
+# type = \"sqlite\"                 # where the index is kept; only sqlite for now
+
+[retrieve]
+# mode = \"hybrid\"                 # words, meaning or hybrid
+# alpha = 0.5                      # weight of meaning in hybrid search, from 0 to 1
+# top_k = 5                        # passages a query prints, unless --limit says otherwise
+
+[eval]                           # no keys yet
+
+# Environments replace [source] or [store] (or both) when `--env NAME` is given.
+# Each one keeps its own index. The whole section is replaced; `type` is required.
+# [env.laptop.source]
+# type = \"local\"
+# [env.laptop.store]
+# type = \"sqlite\"
+";
+
+/// The resolved settings of a collection, with every default filled in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Config {
+    pub source: Source,
+    pub parse: Parse,
+    pub chunk: Chunk,
+    pub embed: Embed,
+    pub store: Store,
+    pub retrieve: Retrieve,
+    pub eval: Eval,
+}
+
+/// `[source]`: where the files come from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Source {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// When true, files that git ignores (`.gitignore`, `.git/info/exclude`) are left out too.
+    pub respect_gitignore: bool,
+}
+
+/// `[parse]`: no keys yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Parse {}
+
+/// `[chunk]`: how the folder is split into passages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Chunk {
+    pub max_passage_chars: usize,
+    pub overlap_chars: usize,
+}
+
+/// `[embed]`: the model that makes the meaning vectors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Embed {
+    pub provider: String,
+    /// Name of the embedding model; see [`crate::embed::MODEL_ID`].
+    pub model: String,
+    /// Name of the environment variable that holds the provider's API key. Only the name is
+    /// written in the file; no stage reads the variable yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+}
+
+/// `[store]`: where the index is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Store {
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// `[retrieve]`: the defaults of a query. Flags of `query` win over them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Retrieve {
+    /// words, meaning or hybrid.
+    pub mode: String,
+    /// Weight of meaning in hybrid search, from 0 to 1. 0.5 is the even split.
+    pub alpha: f64,
+    pub top_k: usize,
+}
+
+/// `[eval]`: no keys yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Eval {}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            source: Source {
+                kind: "local".to_owned(),
+                respect_gitignore: false,
+            },
+            parse: Parse {},
+            chunk: Chunk {
+                max_passage_chars: 1600,
+                overlap_chars: 200,
+            },
+            embed: Embed {
+                provider: "onnx".to_owned(),
+                model: MODEL_ID.to_owned(),
+                api_key_env: None,
+            },
+            store: Store {
+                kind: "sqlite".to_owned(),
+            },
+            retrieve: Retrieve {
+                mode: "hybrid".to_owned(),
+                alpha: 0.5,
+                top_k: 5,
+            },
+            eval: Eval {},
+        }
+    }
+}
+
+/// The passage settings as the index records them. A change of either one makes `sync`
+/// split the folder again, so `status` compares this text with the index.
+#[must_use]
+pub fn chunking_text(chunk: &Chunk) -> String {
+    format!(
+        "max_passage_chars={};overlap_chars={}",
+        chunk.max_passage_chars, chunk.overlap_chars
+    )
+}
+
+/// Nearest ancestor of `start` (itself included) that holds a `basalt.toml`.
+#[must_use]
+pub fn find_root(start: &Path) -> Option<PathBuf> {
+    let start = start.canonicalize().ok()?;
+    start
+        .ancestors()
+        .find(|dir| dir.join(CONFIG_FILE).is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Like [`find_root`], but a missing collection becomes a readable error.
+pub fn collection_root(start: &Path) -> Result<PathBuf> {
+    find_root(start).ok_or_else(|| Error::NoCollection {
+        start: start.to_path_buf(),
+    })
+}
+
+/// Reads and checks `basalt.toml` of a collection root, with the default environment.
+pub fn load(root: &Path) -> Result<Config> {
+    load_env(root, None)
+}
+
+/// Reads and checks `basalt.toml`, then resolves the settings of environment `env`
+/// (`None` gives the settings outside any environment).
+pub fn load_env(root: &Path, env: Option<&str>) -> Result<Config> {
+    let path = root.join(CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    env::resolve(&path, read::parse(&path, &text)?, env)
+}

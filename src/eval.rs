@@ -16,6 +16,7 @@ use crate::contract::{Entry, Store};
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::freshness;
+use crate::init::state_dir;
 use crate::pipeline;
 use crate::query::{query, Hit, Mode};
 use crate::summary::plural;
@@ -309,10 +310,21 @@ fn indexed_paths(store: &dyn Store) -> Result<HashSet<String>> {
 /// Runs the questions in `qa` (the text of `eval/qa.jsonl`) against the index of `root`, with
 /// the top `k` results of each mode. Changes nothing: it does not sync and does not write.
 pub fn run(root: &Path, qa: &str, k: usize, embedder: &mut dyn Embedder) -> Result<Report> {
+    run_in(root, None, qa, k, embedder)
+}
+
+/// Like [`run`], against the index of the environment `env`.
+pub fn run_in(
+    root: &Path,
+    env: Option<&str>,
+    qa: &str,
+    k: usize,
+    embedder: &mut dyn Embedder,
+) -> Result<Report> {
     let questions = parse_qa(qa)?;
-    let store = pipeline::open_existing(root)?;
+    let store = pipeline::open_existing(&state_dir(root, env))?;
     let indexed = indexed_paths(store.as_ref())?;
-    let config = config::load(root)?;
+    let config = config::load_env(root, env)?;
     let mut sums = [Sums::default(); 3];
     let mut failures = Vec::new();
     let mut answered = 0;
@@ -346,11 +358,11 @@ pub fn run(root: &Path, qa: &str, k: usize, embedder: &mut dyn Embedder) -> Resu
         .map(|(total, mode)| total.mean(mode, answered))
         .collect();
     Ok(Report {
-        model: config.model,
-        max_passage_chars: config.max_passage_chars,
-        overlap_chars: config.overlap_chars,
+        model: config.embed.model,
+        max_passage_chars: config.chunk.max_passage_chars,
+        overlap_chars: config.chunk.overlap_chars,
         passages: store.counts()?.passages,
-        pending: freshness::pending(root)?,
+        pending: freshness::pending_in(root, env)?,
         k,
         questions: questions.len(),
         answered,

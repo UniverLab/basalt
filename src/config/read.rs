@@ -1,0 +1,439 @@
+//! Reads `basalt.toml`: walks the table, refuses what is unknown or badly typed, and builds
+//! the settings. Every refusal names the file, the key and the accepted values.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use toml::{Table, Value};
+
+use super::{
+    Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, MODES, PROVIDERS, SOURCE_TYPES,
+    STORE_TYPES,
+};
+use crate::error::{Error, Result};
+use crate::registry;
+
+/// Sections a file may hold at the top level, besides `env`.
+const SECTIONS: &[&str] = &[
+    "source", "parse", "chunk", "embed", "store", "retrieve", "eval",
+];
+
+/// Keys that would hold a secret. They are refused: a secret is never written in the file, and
+/// the name of the variable that holds it goes in `[embed]` as the same key with `_env` added.
+const SECRET_KEYS: &[&str] = &["api_key", "password", "token", "secret", "url"];
+
+/// The environment names a file defines, with what each one replaces.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Overrides {
+    pub source: Option<Source>,
+    pub store: Option<Store>,
+}
+
+/// A checked `basalt.toml`: the base settings and every environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct File {
+    pub base: Config,
+    pub envs: BTreeMap<String, Overrides>,
+}
+
+/// Checks the text of `basalt.toml`. `path` names the file in every refusal.
+pub fn parse(path: &Path, text: &str) -> Result<File> {
+    let table: Table = toml::from_str(text).map_err(|err| fail(path, err.message()))?;
+    let mut top: Vec<&str> = SECTIONS.to_vec();
+    top.push("env");
+    check_keys(path, "the top level", &table, &top)?;
+    let base = base(path, &table)?;
+    let envs = environments(path, &table)?;
+    Ok(File { base, envs })
+}
+
+fn fail(path: &Path, message: impl Into<String>) -> Error {
+    Error::Config {
+        path: path.to_path_buf(),
+        message: message.into(),
+    }
+}
+
+fn base(path: &Path, table: &Table) -> Result<Config> {
+    let defaults = Config::default();
+    let source = match section(path, table, "source")? {
+        Some(t) => source(path, t, false)?,
+        None => defaults.source,
+    };
+    let parse = match section(path, table, "parse")? {
+        Some(t) => empty(path, "parse", t).map(|()| Parse {})?,
+        None => defaults.parse,
+    };
+    let chunk = match section(path, table, "chunk")? {
+        Some(t) => chunk(path, t)?,
+        None => defaults.chunk,
+    };
+    let embed = match section(path, table, "embed")? {
+        Some(t) => embed(path, t)?,
+        None => defaults.embed,
+    };
+    let store = match section(path, table, "store")? {
+        Some(t) => store(path, t, false)?,
+        None => defaults.store,
+    };
+    let retrieve = match section(path, table, "retrieve")? {
+        Some(t) => retrieve(path, t)?,
+        None => defaults.retrieve,
+    };
+    let eval = match section(path, table, "eval")? {
+        Some(t) => empty(path, "eval", t).map(|()| Eval {})?,
+        None => defaults.eval,
+    };
+    Ok(Config {
+        source,
+        parse,
+        chunk,
+        embed,
+        store,
+        retrieve,
+        eval,
+    })
+}
+
+fn environments(path: &Path, table: &Table) -> Result<BTreeMap<String, Overrides>> {
+    let mut envs = BTreeMap::new();
+    let Some(value) = table.get("env") else {
+        return Ok(envs);
+    };
+    let Value::Table(all) = value else {
+        return Err(fail(path, "[env] must hold one table per environment"));
+    };
+    for (name, value) in all {
+        if name == "local" {
+            return Err(fail(
+                path,
+                "the environment name local is reserved for the settings outside any environment",
+            ));
+        }
+        if !registry::valid_name(name) {
+            return Err(fail(path, format!("[env.{name}] is not a valid environment name; use the rules of a collection name, such as laptop or prod-2")));
+        }
+        let Value::Table(env) = value else {
+            return Err(fail(path, format!("[env.{name}] must be a table")));
+        };
+        check_keys(path, &format!("env.{name}"), env, &["source", "store"])?;
+        let source = section(path, env, "source")?
+            .map(|t| source(path, t, true))
+            .transpose()?;
+        let store = section(path, env, "store")?
+            .map(|t| store(path, t, true))
+            .transpose()?;
+        envs.insert(name.clone(), Overrides { source, store });
+    }
+    Ok(envs)
+}
+
+fn section<'a>(path: &Path, table: &'a Table, name: &str) -> Result<Option<&'a Table>> {
+    match table.get(name) {
+        None => Ok(None),
+        Some(Value::Table(t)) => Ok(Some(t)),
+        Some(_) => Err(fail(path, format!("[{name}] must be a table"))),
+    }
+}
+
+/// Refuses a key that is not in `allowed`, and a key that would hold a secret.
+fn check_keys(path: &Path, section: &str, table: &Table, allowed: &[&str]) -> Result<()> {
+    for key in table.keys() {
+        if SECRET_KEYS.contains(&key.as_str()) {
+            return Err(fail(path, format!(
+                "{key} in {section} would hold a secret; a secret is never written in the file. Name the environment variable that holds it in [embed] as {key}_env instead"
+            )));
+        }
+        if !allowed.contains(&key.as_str()) {
+            return Err(fail(
+                path,
+                format!(
+                    "unknown key {key} in {section}; accepted keys: {}",
+                    if allowed.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        allowed.join(", ")
+                    }
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn empty(path: &Path, name: &str, table: &Table) -> Result<()> {
+    check_keys(path, &format!("[{name}]"), table, &[])
+}
+
+fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {
+    check_keys(path, "[source]", table, &["type", "respect_gitignore"])?;
+    let kind = choice(
+        path,
+        "source",
+        table,
+        "type",
+        SOURCE_TYPES,
+        type_required,
+        "local",
+    )?;
+    Ok(Source {
+        kind,
+        respect_gitignore: flag(path, "source", table, "respect_gitignore")?.unwrap_or(false),
+    })
+}
+
+fn store(path: &Path, table: &Table, type_required: bool) -> Result<Store> {
+    check_keys(path, "[store]", table, &["type"])?;
+    let kind = choice(
+        path,
+        "store",
+        table,
+        "type",
+        STORE_TYPES,
+        type_required,
+        "sqlite",
+    )?;
+    Ok(Store { kind })
+}
+
+fn chunk(path: &Path, table: &Table) -> Result<Chunk> {
+    check_keys(
+        path,
+        "[chunk]",
+        table,
+        &["max_passage_chars", "overlap_chars"],
+    )?;
+    let defaults = Config::default().chunk;
+    let max =
+        count(path, "chunk", table, "max_passage_chars")?.unwrap_or(defaults.max_passage_chars);
+    let overlap = count(path, "chunk", table, "overlap_chars")?.unwrap_or(defaults.overlap_chars);
+    if max == 0 || overlap >= max {
+        return Err(fail(
+            path,
+            "[chunk] max_passage_chars must be above 0 and overlap_chars must be smaller than it",
+        ));
+    }
+    Ok(Chunk {
+        max_passage_chars: max,
+        overlap_chars: overlap,
+    })
+}
+
+fn embed(path: &Path, table: &Table) -> Result<Embed> {
+    check_keys(
+        path,
+        "[embed]",
+        table,
+        &["provider", "model", "api_key_env"],
+    )?;
+    let defaults = Config::default().embed;
+    let provider = choice(path, "embed", table, "provider", PROVIDERS, false, "onnx")?;
+    let model = text(path, "embed", table, "model")?.unwrap_or(defaults.model);
+    if model.trim().is_empty() {
+        return Err(fail(path, "[embed] model must name an embedding model"));
+    }
+    let api_key_env = text(path, "embed", table, "api_key_env")?;
+    if let Some(name) = &api_key_env {
+        if !valid_variable_name(name) {
+            return Err(fail(
+                path,
+                format!("[embed] api_key_env must name an environment variable, not {name}"),
+            ));
+        }
+    }
+    Ok(Embed {
+        provider,
+        model,
+        api_key_env,
+    })
+}
+
+/// A variable name: letters, digits and `_`, not starting with a digit.
+fn valid_variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+fn retrieve(path: &Path, table: &Table) -> Result<Retrieve> {
+    check_keys(path, "[retrieve]", table, &["mode", "alpha", "top_k"])?;
+    let defaults = Config::default().retrieve;
+    let mode = choice(
+        path,
+        "retrieve",
+        table,
+        "mode",
+        MODES,
+        false,
+        &defaults.mode,
+    )?;
+    let alpha = ratio(path, table, "alpha")?.unwrap_or(defaults.alpha);
+    let top_k = count(path, "retrieve", table, "top_k")?.unwrap_or(defaults.top_k);
+    if top_k == 0 {
+        return Err(fail(path, "[retrieve] top_k must be 1 or more"));
+    }
+    Ok(Retrieve { mode, alpha, top_k })
+}
+
+fn wrong(path: &Path, section: &str, key: &str, what: &str) -> Error {
+    fail(path, format!("[{section}] {key} must be {what}"))
+}
+
+fn text(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<String>> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(wrong(path, section, key, "a string")),
+    }
+}
+
+/// A string from a fixed list. `required` refuses a missing key; `fallback` is used otherwise.
+fn choice(
+    path: &Path,
+    section: &str,
+    table: &Table,
+    key: &str,
+    allowed: &[&str],
+    required: bool,
+    fallback: &str,
+) -> Result<String> {
+    let value = match text(path, section, table, key)? {
+        Some(value) => value,
+        None if required => {
+            return Err(fail(
+                path,
+                format!(
+                    "[{section}] {key} is required; accepted values: {}",
+                    allowed.join(", ")
+                ),
+            ));
+        }
+        None => fallback.to_owned(),
+    };
+    if allowed.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(fail(
+            path,
+            format!(
+                "[{section}] {key} = \"{value}\" is not accepted; accepted values: {}",
+                allowed.join(", ")
+            ),
+        ))
+    }
+}
+
+fn flag(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<bool>> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(Value::Boolean(b)) => Ok(Some(*b)),
+        Some(_) => Err(wrong(path, section, key, "true or false")),
+    }
+}
+
+fn count(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<usize>> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(Value::Integer(n)) => usize::try_from(*n)
+            .map(Some)
+            .map_err(|_| wrong(path, section, key, "a whole number, 0 or more")),
+        Some(_) => Err(wrong(path, section, key, "a whole number, 0 or more")),
+    }
+}
+
+fn ratio(path: &Path, table: &Table, key: &str) -> Result<Option<f64>> {
+    let value = match table.get(key) {
+        None => return Ok(None),
+        Some(Value::Float(f)) => *f,
+        Some(Value::Integer(n)) => *n as f64,
+        Some(_) => return Err(wrong(path, "retrieve", key, "a number from 0 to 1")),
+    };
+    if (0.0..=1.0).contains(&value) {
+        Ok(Some(value))
+    } else {
+        Err(wrong(path, "retrieve", key, "a number from 0 to 1"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(text: &str) -> String {
+        match parse(Path::new("basalt.toml"), text) {
+            Err(Error::Config { message, .. }) => message,
+            other => panic!("expected a config error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_file_is_the_defaults() {
+        let file = parse(Path::new("basalt.toml"), "").expect("valid");
+        assert_eq!(file.base, Config::default());
+        assert!(file.envs.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_key_names_the_section_and_the_accepted_keys() {
+        let message = refused("[chunk]\ncolour = 1\n");
+        assert!(message.contains("colour"), "{message}");
+        assert!(message.contains("[chunk]"), "{message}");
+        assert!(message.contains("max_passage_chars"), "{message}");
+    }
+
+    #[test]
+    fn a_flat_key_from_before_the_sections_is_refused() {
+        assert!(refused("max_passage_chars = 100\n").contains("max_passage_chars"));
+    }
+
+    #[test]
+    fn an_api_key_variable_name_is_read_in_embed_and_checked() {
+        let file = parse(
+            Path::new("basalt.toml"),
+            "[embed]\napi_key_env = \"LAB_KEY\"\n",
+        )
+        .expect("accepted");
+        assert_eq!(file.base.embed.api_key_env.as_deref(), Some("LAB_KEY"));
+        let message = refused("[embed]\napi_key_env = \"1 bad\"\n");
+        assert!(
+            message.contains("api_key_env must name an environment variable"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_secret_key_is_refused_with_the_env_form() {
+        let message = refused("[embed]\napi_key = \"abc\"\n");
+        assert!(message.contains("never written"), "{message}");
+        assert!(message.contains("api_key_env"), "{message}");
+    }
+
+    #[test]
+    fn a_wrong_value_names_the_accepted_values() {
+        let message = refused("[retrieve]\nmode = \"both\"\n");
+        assert!(message.contains("words, meaning, hybrid"), "{message}");
+        assert!(refused("[retrieve]\nalpha = 1.5\n").contains("0 to 1"));
+    }
+
+    #[test]
+    fn an_environment_replaces_a_whole_section_and_needs_its_type() {
+        let text = "[env.prod.store]\n";
+        assert!(refused(text).contains("type is required"));
+        let text = "[env.prod.source]\ntype = \"local\"\n";
+        let file = parse(Path::new("basalt.toml"), text).expect("valid");
+        assert!(file.envs["prod"].source.is_some());
+    }
+
+    #[test]
+    fn only_source_and_store_are_accepted_inside_an_environment() {
+        assert!(refused("[env.prod.chunk]\n").contains("unknown key chunk"));
+    }
+
+    #[test]
+    fn local_is_reserved_and_names_must_be_valid() {
+        assert!(refused("[env.local.source]\ntype = \"local\"\n").contains("reserved"));
+        assert!(refused("[env.Bad.source]\ntype = \"local\"\n").contains("not a valid"));
+    }
+}

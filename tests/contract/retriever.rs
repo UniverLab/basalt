@@ -63,5 +63,5 @@ fn the_hybrid_retriever_meets_the_retriever_contract() {
     let mut index = Index::open(dir.path()).unwrap();
     fill(&mut index, "a.md", "alpha beta", 0);
     fill(&mut index, "b.md", "gamma delta", 1);
-    check_retriever(&HybridRetriever, &index);
+    check_retriever(&HybridRetriever::default(), &index);
 }

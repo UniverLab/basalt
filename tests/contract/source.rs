@@ -42,5 +42,5 @@ fn the_local_folder_meets_the_source_contract() {
     let dir = TempDir::new().unwrap();
     folder(dir.path());
     let config = Config::default();
-    check_source(&LocalFolder::new(dir.path(), &config), dir.path());
+    check_source(&LocalFolder::new(dir.path(), &config.source), dir.path());
 }

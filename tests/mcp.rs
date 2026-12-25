@@ -23,6 +23,7 @@ use basalt_rag::error::{Error, Result};
 use basalt_rag::mcp::answer::MAX_BYTES;
 use basalt_rag::mcp::tools::{self, SearchParams};
 use basalt_rag::registry::Registry;
+use basalt_rag::sync::sync_with_in;
 use basalt_rag::sync_with;
 use basalt_rag::Progress;
 use serde_json::{json, Value};
@@ -37,6 +38,7 @@ impl EmbedderSource for Fake {
     fn embedder(
         &mut self,
         _root: &Path,
+        _embed: &basalt_rag::config::Embed,
         _progress: &mut dyn FnMut(Progress),
     ) -> Result<&mut dyn Embedder> {
         Ok(self
@@ -303,4 +305,103 @@ fn sync_brings_a_changed_file_in_and_refuses_an_unknown_collection() {
     let err = tools::sync(&mut source, &registry, "nope").expect_err("unknown collection");
     assert!(matches!(err, Error::UnknownCollection { .. }), "{err:?}");
     assert_eq!(registry.names(), vec!["papers".to_owned()]);
+}
+
+#[test]
+fn a_search_in_an_environment_reads_only_that_environments_index() {
+    let home = TempDir::new().expect("home");
+    let folder = home.path().join("folders").join("papers");
+    fs::create_dir_all(&folder).expect("folder");
+    fs::write(
+        folder.join("basalt.toml"),
+        "[env.lab.store]\ntype = \"sqlite\"\n",
+    )
+    .expect("config");
+    fs::write(folder.join("note0.md"), "The gearbox needs oil.\n").expect("note");
+    let mut registry = Registry::load(&home.path().join("collections.toml")).expect("registry");
+    init_collection(&folder, Some("papers"), &mut registry).expect("init");
+    sync_with_in(&folder, Some("lab"), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    let mut source = Fake(None);
+    let in_lab = tools::search_in(
+        &mut source,
+        &registry,
+        home.path(),
+        &search_params("gearbox oil", None, None),
+        Some("lab"),
+    )
+    .expect("search");
+    assert_eq!(in_lab["results"].as_array().expect("results").len(), 1);
+    let base = tools::search_in(
+        &mut source,
+        &registry,
+        home.path(),
+        &search_params("gearbox oil", None, None),
+        None,
+    )
+    .expect("search");
+    assert!(
+        base.get("error").is_some(),
+        "the base index was never synced: {base}"
+    );
+}
+
+#[test]
+fn an_unknown_env_is_refused_by_name_before_the_server_starts() {
+    let home = TempDir::new().expect("home");
+    let folder = home.path().join("folders").join("papers");
+    fs::create_dir_all(&folder).expect("folder");
+    fs::write(
+        folder.join("basalt.toml"),
+        "[env.lab.store]\ntype = \"sqlite\"\n",
+    )
+    .expect("config");
+    let mut registry = Registry::load(&home.path().join("collections.toml")).expect("registry");
+    init_collection(&folder, Some("papers"), &mut registry).expect("init");
+    let output = mcp(home.path(), home.path(), &["--env", "nope"], &handshake());
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert!(text.contains("no environment named nope"), "stderr: {text}");
+    assert!(
+        text.contains("lab"),
+        "stderr names the environments: {text}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "no JSON-RPC answer is written when the server is refused"
+    );
+}
+
+#[test]
+fn search_takes_mode_and_top_k_from_basalt_toml() {
+    let home = TempDir::new().expect("home");
+    let folder = home.path().join("folders").join("papers");
+    fs::create_dir_all(&folder).expect("folder");
+    fs::write(
+        folder.join("basalt.toml"),
+        "[retrieve]\nmode = \"words\"\ntop_k = 1\n",
+    )
+    .expect("config");
+    fs::write(folder.join("note0.md"), "The gearbox needs oil.\n").expect("note");
+    fs::write(folder.join("note1.md"), "Check the gearbox every week.\n").expect("note");
+    let mut registry = Registry::load(&home.path().join("collections.toml")).expect("registry");
+    init_collection(&folder, Some("papers"), &mut registry).expect("init");
+    sync_with_in(&folder, None, &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    let found = tools::search_in(
+        &mut Fake(None),
+        &registry,
+        home.path(),
+        &search_params("gearbox", None, None),
+        None,
+    )
+    .expect("search");
+    let results = found["results"].as_array().expect("results");
+    assert_eq!(
+        results.len(),
+        1,
+        "the top_k of the file is the limit: {found}"
+    );
+    assert_eq!(
+        results[0]["found_by"], "words",
+        "the mode of the file is the search: {found}"
+    );
 }

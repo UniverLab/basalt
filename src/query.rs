@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use crate::config;
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
+use crate::init::state_dir;
 use crate::pipeline;
 
 pub use crate::contract::{Hit, Mode, Ranks};
@@ -26,26 +27,51 @@ pub fn query(
     limit: usize,
     embedder: Option<&mut dyn Embedder>,
 ) -> Result<Vec<Hit>> {
+    query_in(root, None, text, mode, limit, embedder)
+}
+
+/// Like [`query`], searching the index of the environment `env`.
+pub fn query_in(
+    root: &Path,
+    env: Option<&str>,
+    text: &str,
+    mode: Mode,
+    limit: usize,
+    embedder: Option<&mut dyn Embedder>,
+) -> Result<Vec<Hit>> {
     if match_expression(text).is_none() {
         return Err(Error::EmptyQuery);
     }
-    let store = pipeline::open_existing(root)?;
+    let state = state_dir(root, env);
+    let store = pipeline::open_existing(&state)?;
+    let config = config::load_env(root, env)?;
     let vector = if mode == Mode::Words {
         None
     } else {
-        verify_model(root)?;
+        verify_model_in(&config.embed, &state)?;
         let embedder = embedder.ok_or_else(|| {
             Error::Model("this search needs the embedding model, which was not loaded".to_owned())
         })?;
         Some(embedder.embed_query(text)?)
     };
-    pipeline::retriever().retrieve(store.as_ref(), text, vector.as_deref(), mode, limit)
+    pipeline::retriever_with_alpha(config.retrieve.alpha).retrieve(
+        store.as_ref(),
+        text,
+        vector.as_deref(),
+        mode,
+        limit,
+    )
 }
 
 /// Fails with `ModelMismatch` when the index was not built with the model `basalt.toml` names.
 pub fn verify_model(root: &Path) -> Result<()> {
-    let configured = config::load(root)?.model;
-    let stored = pipeline::stored_model(root)?;
+    verify_model_in(&config::load(root)?.embed, &state_dir(root, None))
+}
+
+/// Like [`verify_model`], for the index in `state`, with the `[embed]` section `embed`.
+pub fn verify_model_in(embed: &config::Embed, state: &Path) -> Result<()> {
+    let configured = embed.model.clone();
+    let stored = pipeline::stored_model(state)?;
     if stored.as_deref() == Some(configured.as_str()) {
         Ok(())
     } else {

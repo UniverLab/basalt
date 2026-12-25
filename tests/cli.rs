@@ -66,11 +66,15 @@ fn init_writes_config_index_folder_and_ignore_file() {
 #[test]
 fn init_in_a_folder_with_a_collection_changes_nothing() {
     let dir = TempDir::new().expect("temp dir");
-    fs::write(dir.path().join("basalt.toml"), "overlap_chars = 10\n").expect("config written");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "[chunk]\noverlap_chars = 10\n",
+    )
+    .expect("config written");
     let output = run(dir.path(), &["init"]);
     assert!(output.status.success());
     let config = fs::read_to_string(dir.path().join("basalt.toml")).expect("basalt.toml");
-    assert_eq!(config, "overlap_chars = 10\n");
+    assert_eq!(config, "[chunk]\noverlap_chars = 10\n");
     assert!(!dir.path().join(".basalt").exists());
     assert!(stdout(&output).contains("nothing was changed"));
 }
@@ -161,7 +165,7 @@ fn sync_with_an_unsupported_model_fails_before_any_download() {
     let dir = collection_with_note("Some words.\n");
     fs::write(
         dir.path().join("basalt.toml"),
-        "model = \"someone/other-model\"\n",
+        "[embed]\nmodel = \"someone/other-model\"\n",
     )
     .expect("config rewritten");
     let output = run(dir.path(), &["sync"]);
@@ -179,7 +183,7 @@ fn hybrid_query_refuses_an_index_built_with_another_model() {
     let dir = collection_with_note("The gearbox needs oil.\n");
     fs::write(
         dir.path().join("basalt.toml"),
-        "model = \"someone/other-model\"\n",
+        "[embed]\nmodel = \"someone/other-model\"\n",
     )
     .expect("config rewritten");
     let output = run(dir.path(), &["query", "gearbox"]);
@@ -214,4 +218,191 @@ fn status_json_has_version_one_and_the_same_verdict_as_the_text() {
     assert_eq!(json["version"], 1);
     assert_eq!(json["verdict"], "out_of_date");
     assert_eq!(json["problems"][0]["fix"], "basalt-rag sync");
+}
+
+/// A collection whose `basalt.toml` is `config`, with `notes` as files, indexed for the base
+/// environment with the fake embedder.
+#[cfg(test)]
+fn configured_collection(config: &str, notes: &[&str]) -> TempDir {
+    let dir = TempDir::new().expect("temp dir");
+    basalt_rag::init(dir.path()).expect("init");
+    fs::write(dir.path().join("basalt.toml"), config).expect("config written");
+    fs::create_dir_all(dir.path().join("notes")).expect("notes folder");
+    for (n, note) in notes.iter().enumerate() {
+        fs::write(dir.path().join(format!("notes/n{n}.md")), note).expect("note written");
+    }
+    basalt_rag::sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    dir
+}
+
+#[test]
+fn query_takes_top_k_and_mode_from_basalt_toml() {
+    let dir = configured_collection(
+        "[retrieve]\nmode = \"words\"\ntop_k = 1\n",
+        &[
+            "The gearbox needs oil.\n",
+            "Check the gearbox every week.\n",
+        ],
+    );
+    let output = run(dir.path(), &["query", "gearbox", "--json"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let document: Value = serde_json::from_str(&stdout(&output)).expect("json");
+    let results = document["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1, "top_k of the file is the limit");
+    assert_eq!(
+        results[0]["found_by"], "words",
+        "mode of the file is the search"
+    );
+}
+
+#[test]
+fn query_flags_win_over_basalt_toml() {
+    let dir = configured_collection(
+        "[retrieve]\nmode = \"words\"\ntop_k = 1\n",
+        &[
+            "The gearbox needs oil.\n",
+            "Check the gearbox every week.\n",
+        ],
+    );
+    let output = run(
+        dir.path(),
+        &[
+            "query", "gearbox", "--json", "--limit", "2", "--mode", "words",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let document: Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(document["results"].as_array().expect("results").len(), 2);
+}
+
+#[test]
+fn query_with_an_unknown_env_is_refused_by_name_before_any_work() {
+    let dir = configured_collection(
+        "[env.lab.store]\ntype = \"sqlite\"\n",
+        &["The gearbox needs oil.\n"],
+    );
+    let output = run(dir.path(), &["query", "gearbox", "--env", "nope"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stderr(&output);
+    assert!(text.contains("no environment named nope"), "stderr: {text}");
+    assert!(
+        text.contains("lab"),
+        "stderr names the environments: {text}"
+    );
+}
+
+#[test]
+fn query_env_reads_only_its_own_index() {
+    let dir = TempDir::new().expect("temp dir");
+    basalt_rag::init(dir.path()).expect("init");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "[env.lab.store]\ntype = \"sqlite\"\n",
+    )
+    .expect("config written");
+    fs::create_dir_all(dir.path().join("notes")).expect("notes folder");
+    fs::write(dir.path().join("notes/a.md"), "The gearbox needs oil.\n").expect("note");
+    basalt_rag::sync::sync_with_in(
+        dir.path(),
+        Some("lab"),
+        &mut FakeEmbedder::new(),
+        &mut |_| {},
+    )
+    .expect("sync of lab");
+    let lab = run(
+        dir.path(),
+        &["query", "gearbox", "--env", "lab", "--mode", "words"],
+    );
+    assert!(lab.status.success(), "stderr: {}", stderr(&lab));
+    assert!(
+        stdout(&lab).contains("The gearbox needs oil"),
+        "stdout: {}",
+        stdout(&lab)
+    );
+    let base = run(dir.path(), &["query", "gearbox", "--mode", "words"]);
+    assert_eq!(
+        base.status.code(),
+        Some(1),
+        "the base index was never synced"
+    );
+}
+
+#[test]
+fn sync_with_an_unknown_env_names_the_existing_ones_and_registers_nothing() {
+    let dir = configured_collection(
+        "[env.lab.store]\ntype = \"sqlite\"\n",
+        &["The gearbox needs oil.\n"],
+    );
+    let before = stdout(&run(dir.path(), &["collections"]));
+    let output = run(dir.path(), &["sync", "--env", "nope"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stderr(&output);
+    assert!(text.contains("no environment named nope"), "stderr: {text}");
+    assert!(
+        text.contains("lab"),
+        "stderr names the environments: {text}"
+    );
+    assert!(
+        !dir.path().join(".home/collections.toml").exists(),
+        "a refused sync registers nothing"
+    );
+    assert_eq!(
+        stdout(&run(dir.path(), &["collections"])),
+        before,
+        "the list of collections did not change"
+    );
+}
+
+#[test]
+fn eval_with_an_unknown_env_is_refused_before_the_questions_are_read() {
+    // No question file is written: the refusal must come before the file is looked for.
+    let dir = configured_collection(
+        "[env.lab.store]\ntype = \"sqlite\"\n",
+        &["The gearbox needs oil.\n"],
+    );
+    let output = run(dir.path(), &["eval", "--env", "nope"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stderr(&output);
+    assert!(text.contains("no environment named nope"), "stderr: {text}");
+    assert!(
+        text.contains("lab"),
+        "stderr names the environments: {text}"
+    );
+}
+
+/// The text of the first passage that `query "gearbox oil"` finds in `mode`, in the library
+/// with the fake embedder, so no model is downloaded. `config` is the file's text.
+#[cfg(test)]
+fn first_passage(config: &str, mode: basalt_rag::query::Mode) -> String {
+    let dir = configured_collection(
+        config,
+        &["gearbox oil gearbox oil gearbox oil\n", "gearbox oil\n"],
+    );
+    let mut fake = FakeEmbedder::new();
+    let embedder: Option<&mut dyn basalt_rag::embed::Embedder> = match mode {
+        basalt_rag::query::Mode::Words => None,
+        _ => Some(&mut fake),
+    };
+    let hits = basalt_rag::query::query_in(dir.path(), None, "gearbox oil", mode, 1, embedder)
+        .expect("query");
+    hits[0].entry.passage.text.clone()
+}
+
+#[test]
+fn alpha_in_basalt_toml_sets_the_weight_of_meaning_in_hybrid_search() {
+    use basalt_rag::query::Mode;
+    let words = first_passage("", Mode::Words);
+    let meaning = first_passage("", Mode::Meaning);
+    assert_ne!(
+        words, meaning,
+        "the two searches must disagree for this test"
+    );
+    assert_eq!(
+        first_passage("[retrieve]\nalpha = 0.0\n", Mode::Hybrid),
+        words
+    );
+    assert_eq!(
+        first_passage("[retrieve]\nalpha = 1.0\n", Mode::Hybrid),
+        meaning
+    );
 }

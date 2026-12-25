@@ -5,12 +5,27 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::config::{self, Config};
 use crate::embed::EmbedderSource;
 use crate::error::{Error, Result};
-use crate::freshness::{refresh, Freshness};
+use crate::freshness::{refresh_in, Freshness};
 use crate::fuse::{rrf, RRF_K};
-use crate::query::{self, hit_json, query, verify_model, Hit, Mode, JSON_VERSION};
+use crate::init::state_dir;
+use crate::query::{self, hit_json, query_in, verify_model_in, Hit, Mode, JSON_VERSION};
 use crate::Progress;
+
+/// The settings a search takes its defaults from: those of the first selected collection whose
+/// folder exists, in environment `env`. Without such a folder, the defaults.
+pub fn settings_of(selection: &[(String, PathBuf)], env: Option<&str>) -> Result<Config> {
+    match selection
+        .iter()
+        .map(|(_, folder)| folder)
+        .find(|folder| folder.is_dir())
+    {
+        Some(folder) => config::load_env(folder, env),
+        None => Ok(Config::default()),
+    }
+}
 
 /// A passage found in one collection.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,28 +59,37 @@ impl Answer {
     }
 }
 
+/// What one search asks for: the words, the mode, the passages per collection, whether the
+/// freshness check may sync, and the environment whose indexes are searched.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    pub text: &'a str,
+    pub mode: Mode,
+    pub limit: usize,
+    pub no_sync: bool,
+    pub env: Option<&'a str>,
+}
+
 /// Searches each `(name, folder)` of `selection` and merges the results by reciprocal rank
 /// fusion, so the raw scores of different indexes are never compared. Each collection
-/// contributes at most `limit` passages; the merged answer has at most `limit`.
+/// contributes at most `request.limit` passages; the merged answer has at most that many.
 ///
 /// Only a query with no words is an error for the whole search; any other failure is a
 /// [`Problem`] of its collection.
 pub fn search(
     selection: &[(String, PathBuf)],
-    text: &str,
-    mode: Mode,
-    limit: usize,
-    no_sync: bool,
+    request: &Request,
     progress: &mut dyn FnMut(Progress),
     source: &mut dyn EmbedderSource,
 ) -> Result<Answer> {
-    if query::match_expression(text).is_none() {
+    if query::match_expression(request.text).is_none() {
         return Err(Error::EmptyQuery);
     }
+    let limit = request.limit;
     let mut answer = Answer::default();
     let mut groups: Vec<Vec<CollectionHit>> = Vec::new();
     for (name, folder) in selection {
-        match search_one(folder, text, mode, limit, no_sync, progress, source) {
+        match search_one(folder, request, progress, source) {
             Ok((hits, fresh)) => {
                 answer.freshness.push((name.clone(), fresh));
                 groups.push(
@@ -87,10 +111,7 @@ pub fn search(
 /// One collection: its freshness check, then its passages, best first.
 fn search_one(
     root: &Path,
-    text: &str,
-    mode: Mode,
-    limit: usize,
-    no_sync: bool,
+    request: &Request,
     progress: &mut dyn FnMut(Progress),
     source: &mut dyn EmbedderSource,
 ) -> Result<(Vec<Hit>, Freshness)> {
@@ -100,13 +121,16 @@ fn search_one(
             source: std::io::Error::from(std::io::ErrorKind::NotFound),
         });
     }
-    let fresh = refresh(root, progress, no_sync, source)?;
+    let env = request.env;
+    let fresh = refresh_in(root, env, progress, request.no_sync, source)?;
+    let (text, mode, limit) = (request.text, request.mode, request.limit);
     let hits = if mode == Mode::Words {
-        query(root, text, mode, limit, None)?
+        query_in(root, env, text, mode, limit, None)?
     } else {
-        verify_model(root)?;
-        let embedder = source.embedder(root, progress)?;
-        query(root, text, mode, limit, Some(embedder))?
+        let embed = config::load_env(root, env)?.embed;
+        verify_model_in(&embed, &state_dir(root, env))?;
+        let embedder = source.embedder(root, &embed, progress)?;
+        query_in(root, env, text, mode, limit, Some(embedder))?
     };
     Ok((hits, fresh))
 }

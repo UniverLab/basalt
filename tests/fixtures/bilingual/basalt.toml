@@ -1,4 +1,11 @@
+[source]
+type = "local"
+respect_gitignore = false
+
+[chunk]
 max_passage_chars = 1600
 overlap_chars = 200
+
+[embed]
+provider = "onnx"
 model = "intfloat/multilingual-e5-small"
-respect_gitignore = false

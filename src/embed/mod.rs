@@ -84,10 +84,11 @@ pub fn load(
 /// Gives the embedder a search or a sync needs, for the collection at `root`. The
 /// returned embedder lives as long as the source is kept or until the next call.
 pub trait EmbedderSource {
-    /// The embedder for the model that `basalt.toml` of `root` names.
+    /// The embedder for the model that `embed` names, for the collection at `root`.
     fn embedder(
         &mut self,
         root: &Path,
+        embed: &crate::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<&mut dyn Embedder>;
 }
@@ -103,9 +104,10 @@ impl EmbedderSource for FreshLoader {
     fn embedder(
         &mut self,
         root: &Path,
+        embed: &crate::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<&mut dyn Embedder> {
-        let loaded = load_for_collection(root, progress)?;
+        let loaded = load_for_collection(root, embed, progress)?;
         Ok(self.held.insert(loaded).as_mut())
     }
 }
@@ -114,13 +116,13 @@ impl EmbedderSource for FreshLoader {
 /// Basalt home folder first.
 pub fn load_for_collection(
     root: &Path,
+    embed: &crate::config::Embed,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Box<dyn Embedder + Send>> {
-    let model = crate::config::load(root)?.model;
     let embedder = load(
         &default_home()?,
         &root.join(crate::config::CONFIG_FILE),
-        &model,
+        &embed.model,
         &fetch::HttpFetcher,
         progress,
     )?;

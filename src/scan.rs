@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, WalkBuilder};
 
-use crate::config::Config;
+use crate::config;
 use crate::contract::{Item, Listing, Source};
 use crate::error::Error;
 
@@ -35,10 +35,10 @@ pub type Skipped = Vec<(String, String)>;
 /// Every Markdown, plain text and PDF file under `root`, in a stable order, and the files
 /// that were skipped with the reason. Nothing is read, only listed and stat'ed.
 #[must_use]
-pub fn scan(root: &Path, config: &Config) -> (Vec<Candidate>, Skipped) {
+pub fn scan(root: &Path, source: &config::Source) -> (Vec<Candidate>, Skipped) {
     let mut found = Vec::new();
     let mut skipped = Vec::new();
-    for item in walker(root, config) {
+    for item in walker(root, source) {
         visit(root, item, &mut found, &mut skipped);
     }
     (found, skipped)
@@ -75,9 +75,9 @@ pub fn relative(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn walker(root: &Path, config: &Config) -> ignore::Walk {
+fn walker(root: &Path, source: &config::Source) -> ignore::Walk {
     let rules = ragignore(root);
-    let git = config.respect_gitignore;
+    let git = source.respect_gitignore;
     WalkBuilder::new(root)
         .hidden(true)
         .ignore(false)
@@ -172,19 +172,19 @@ fn mtime_ns(meta: &Metadata) -> i64 {
 #[derive(Debug, Clone, Copy)]
 pub struct LocalFolder<'a> {
     root: &'a Path,
-    config: &'a Config,
+    source: &'a config::Source,
 }
 
 impl<'a> LocalFolder<'a> {
     #[must_use]
-    pub fn new(root: &'a Path, config: &'a Config) -> Self {
-        Self { root, config }
+    pub fn new(root: &'a Path, source: &'a config::Source) -> Self {
+        Self { root, source }
     }
 }
 
 impl Source for LocalFolder<'_> {
     fn list(&self) -> crate::error::Result<Listing> {
-        let (found, skipped) = scan(self.root, self.config);
+        let (found, skipped) = scan(self.root, self.source);
         Ok(Listing {
             items: found
                 .into_iter()

@@ -9,6 +9,17 @@ use crate::error::{Error, Result};
 /// Name of the folder that holds the index.
 pub const INDEX_DIR: &str = ".basalt";
 
+/// Folder of the index and lock of the environment `env`: `.basalt` itself for the settings
+/// outside any environment, `.basalt/env/NAME` for a named one. Each keeps its own index.
+#[must_use]
+pub fn state_dir(root: &Path, env: Option<&str>) -> PathBuf {
+    let base = root.join(INDEX_DIR);
+    match env {
+        None => base,
+        Some(name) => base.join("env").join(name),
+    }
+}
+
 /// What `init` did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InitOutcome {

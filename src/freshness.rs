@@ -9,10 +9,11 @@ use crate::config;
 use crate::contract::Item;
 use crate::embed::EmbedderSource;
 use crate::error::Result;
-use crate::index::{index_path, FileRecord};
+use crate::index::{index_file, FileRecord};
+use crate::init::state_dir;
 use crate::lock::SyncLock;
 use crate::pipeline;
-use crate::sync::{same_stat, sync_locked};
+use crate::sync::{same_stat, sync_locked_in};
 use crate::Progress;
 
 /// Most changed files a query syncs by itself. More are left for `sync`.
@@ -41,25 +42,38 @@ pub fn refresh(
     no_sync: bool,
     source: &mut dyn EmbedderSource,
 ) -> Result<Freshness> {
-    if no_sync || !index_path(root).is_file() {
+    refresh_in(root, None, progress, no_sync, source)
+}
+
+/// Like [`refresh`], for the environment `env`: its index is checked and its lock taken.
+pub fn refresh_in(
+    root: &Path,
+    env: Option<&str>,
+    progress: &mut dyn FnMut(Progress),
+    no_sync: bool,
+    source: &mut dyn EmbedderSource,
+) -> Result<Freshness> {
+    let state = state_dir(root, env);
+    if no_sync || !index_file(&state).is_file() {
         return Ok(Freshness::default());
     }
-    let pending = pending(root)?;
-    if pending == 0 || pending > AUTO_SYNC_LIMIT || !model_is_current(root)? {
+    let pending = pending_in(root, env)?;
+    let config = config::load_env(root, env)?;
+    if pending == 0 || pending > AUTO_SYNC_LIMIT || !model_is_current(&state, &config.embed)? {
         return Ok(Freshness {
             pending,
             ..Freshness::default()
         });
     }
-    let Some(_lock) = SyncLock::acquire(root, QUERY_WAIT)? else {
+    let Some(_lock) = SyncLock::acquire_in(&state, QUERY_WAIT)? else {
         return Ok(Freshness {
             pending,
             busy: true,
             ..Freshness::default()
         });
     };
-    let embedder = source.embedder(root, progress)?;
-    sync_locked(root, embedder, progress)?;
+    let embedder = source.embedder(root, &config.embed, progress)?;
+    sync_locked_in(root, env, embedder, progress)?;
     Ok(Freshness {
         synced: pending,
         ..Freshness::default()
@@ -69,18 +83,23 @@ pub fn refresh(
 /// Files that a sync would change: new, changed by size or time, or no longer present.
 /// Only names and metadata are compared, so this reads no file contents.
 pub fn pending(root: &Path) -> Result<usize> {
-    let config = config::load(root)?;
-    let listing = pipeline::listing(root, &config)?;
-    let stored = pipeline::open_existing(root)?.files()?;
+    pending_in(root, None)
+}
+
+/// Like [`pending`], for the environment `env`: its source and its index.
+pub fn pending_in(root: &Path, env: Option<&str>) -> Result<usize> {
+    let config = config::load_env(root, env)?;
+    let listing = pipeline::listing(root, &config.source)?;
+    let stored = pipeline::open_existing(&state_dir(root, env))?.files()?;
     Ok(count_pending(&listing.items, &stored))
 }
 
 /// A changed `model` makes a sync embed the whole folder again, which is far more than the
 /// files a query may sync; so a query leaves that to `sync`. An index that records no model
 /// has never committed a sync, so every file is pending and the limit already applies.
-fn model_is_current(root: &Path) -> Result<bool> {
-    let configured = config::load(root)?.model;
-    let stored = pipeline::stored_model(root)?;
+fn model_is_current(state: &Path, embed: &config::Embed) -> Result<bool> {
+    let configured = embed.model.clone();
+    let stored = pipeline::stored_model(state)?;
     Ok(stored.as_deref().is_none_or(|stored| stored == configured))
 }
 

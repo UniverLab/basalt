@@ -55,7 +55,7 @@ fn a_model_that_is_not_supported_is_refused_before_anything_is_downloaded() {
     let dir = collection();
     fs::write(
         dir.path().join("basalt.toml"),
-        "model = \"someone/other-model\"\n",
+        "[embed]\nmodel = \"someone/other-model\"\n",
     )
     .expect("config rewritten");
     fs::write(dir.path().join("notes/a.md"), "A note.\n").expect("note");
@@ -138,7 +138,11 @@ fn an_unreadable_file_is_skipped_with_its_reason_and_the_rest_is_indexed() {
 #[test]
 fn a_zero_passage_limit_is_refused_as_a_config_error_and_no_index_is_written() {
     let dir = collection();
-    fs::write(dir.path().join("basalt.toml"), "max_passage_chars = 0\n").expect("config");
+    fs::write(
+        dir.path().join("basalt.toml"),
+        "[chunk]\nmax_passage_chars = 0\n",
+    )
+    .expect("config");
     fs::write(dir.path().join("notes/a.txt"), "The gearbox needs oil.\n").expect("note");
     let err = sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {})
         .expect_err("a zero limit cannot hold any text");

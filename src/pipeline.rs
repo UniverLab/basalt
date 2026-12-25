@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::chunk::Splitter;
-use crate::config::{self, Config};
+use crate::config;
 use crate::contract::{Chunker, Listing, Parser, Retriever, Source, Store, MODEL_KEY};
 use crate::embed::fetch::{self, HttpFetcher, MODEL, TOKENIZER};
 use crate::embed::{self, Embedder};
@@ -24,14 +24,14 @@ pub use crate::embed::MODEL_ID as DEFAULT_MODEL;
 /// Basalt home first. The model is loaded before the index is touched.
 pub fn embedder(
     root: &Path,
-    config: &Config,
+    embed: &config::Embed,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Box<dyn Embedder>> {
     let home = embed::default_home()?;
     let loaded = embed::load(
         &home,
         &root.join(config::CONFIG_FILE),
-        &config.model,
+        &embed.model,
         &HttpFetcher,
         progress,
     )?;
@@ -59,8 +59,8 @@ pub fn model_footprint(home: &Path) -> ModelFootprint {
 }
 
 /// The local folder that a sync reads.
-pub fn source<'a>(root: &'a Path, config: &'a Config) -> Box<dyn Source + 'a> {
-    Box::new(LocalFolder::new(root, config))
+pub fn source<'a>(root: &'a Path, settings: &'a config::Source) -> Box<dyn Source + 'a> {
+    Box::new(LocalFolder::new(root, settings))
 }
 
 /// The parser that turns the files of `root` into content, reading PDFs through `reader`.
@@ -80,35 +80,41 @@ pub fn pdf_runner() -> Result<PdfRunner> {
         .map_err(|err| Error::Internal(format!("cannot find the program that reads PDFs: {err}")))
 }
 
-/// The retriever that ranks passages for a question.
+/// The retriever that ranks passages for a question, with the default weight of meaning.
 #[must_use]
 pub fn retriever() -> Box<dyn Retriever> {
-    Box::new(HybridRetriever)
+    Box::new(HybridRetriever::default())
+}
+
+/// The retriever with the weight of meaning that `[retrieve] alpha` sets.
+#[must_use]
+pub fn retriever_with_alpha(alpha: f64) -> Box<dyn Retriever> {
+    Box::new(HybridRetriever { alpha })
 }
 
 /// The files a sync would see under `root`, listed through the default source. Nothing is read.
-pub fn listing(root: &Path, config: &Config) -> Result<Listing> {
-    source(root, config).list()
+pub fn listing(root: &Path, settings: &config::Source) -> Result<Listing> {
+    source(root, settings).list()
 }
 
 /// Opens an index that `sync` has already built; fails when there is none.
-pub fn open_existing(root: &Path) -> Result<Box<dyn Store>> {
-    Ok(Box::new(Index::open_existing(root)?))
+pub fn open_existing(state: &Path) -> Result<Box<dyn Store>> {
+    Ok(Box::new(Index::open_existing_in(state)?))
 }
 
 /// Opens the index for a sync, creating or rebuilding it as needed, and reports whether it
 /// was rebuilt.
-pub fn open_for_sync(root: &Path) -> Result<(Box<dyn Store>, bool)> {
-    let (index, rebuilt) = Index::open_for_sync(root)?;
+pub fn open_for_sync(state: &Path) -> Result<(Box<dyn Store>, bool)> {
+    let (index, rebuilt) = Index::open_for_sync_in(state)?;
     Ok((Box::new(index), rebuilt))
 }
 
 /// Opens an existing index for reading only; `status` uses it and writes nothing.
-pub fn open_read_only(root: &Path) -> Result<Box<dyn Store>> {
-    Ok(Box::new(Index::open_read_only(root)?))
+pub fn open_read_only(state: &Path) -> Result<Box<dyn Store>> {
+    Ok(Box::new(Index::open_read_only_in(state)?))
 }
 
 /// The embedding model recorded when the index of `root` was last built, if any.
-pub fn stored_model(root: &Path) -> Result<Option<String>> {
-    open_existing(root)?.meta_get(MODEL_KEY)
+pub fn stored_model(state: &Path) -> Result<Option<String>> {
+    open_existing(state)?.meta_get(MODEL_KEY)
 }

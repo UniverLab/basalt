@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::config::{self, Config};
+use crate::config;
 use crate::contract::{
     Chunker, Commit, Content, Entry, FileRecord, Item, Parser, Source, Store, CHUNKING_KEY,
     MODEL_KEY,
@@ -18,6 +18,7 @@ use crate::contract::{
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::index;
+use crate::init::state_dir;
 use crate::lock::SyncLock;
 use crate::pipeline::{self, PdfRunner};
 use crate::plan::Limits;
@@ -61,9 +62,19 @@ pub struct Stages<'a> {
 /// the index up to date. The model is loaded before the index is touched, so a missing
 /// model leaves the previous index usable.
 pub fn sync(root: &Path, progress: &mut dyn FnMut(Progress)) -> Result<SyncReport> {
-    let config = config::load(root)?;
-    let mut embedder = pipeline::embedder(root, &config, progress)?;
-    sync_with_runner(root, embedder.as_mut(), progress, &pipeline::pdf_runner()?)
+    sync_in(root, None, progress)
+}
+
+/// Like [`sync`], for the environment `env` (`None` for the settings outside any environment).
+pub fn sync_in(
+    root: &Path,
+    env: Option<&str>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<SyncReport> {
+    let config = config::load_env(root, env)?;
+    let mut embedder = pipeline::embedder(root, &config.embed, progress)?;
+    let runner = pipeline::pdf_runner()?;
+    sync_with_runner_in(root, env, embedder.as_mut(), progress, &runner)
 }
 
 /// Like [`sync`], with the embedder given by the caller. Tests use this with a fake.
@@ -75,6 +86,16 @@ pub fn sync_with(
     sync_with_runner(root, embedder, progress, &pipeline::pdf_runner()?)
 }
 
+/// Like [`sync_with`], for the environment `env`.
+pub fn sync_with_in(
+    root: &Path,
+    env: Option<&str>,
+    embedder: &mut dyn Embedder,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<SyncReport> {
+    sync_with_runner_in(root, env, embedder, progress, &pipeline::pdf_runner()?)
+}
+
 /// Like [`sync_with`], with the program that reads PDFs given by the caller. Tests use this
 /// to read PDFs with the `basalt-rag` binary and to inject failures.
 pub fn sync_with_runner(
@@ -83,8 +104,20 @@ pub fn sync_with_runner(
     progress: &mut dyn FnMut(Progress),
     runner: &PdfRunner,
 ) -> Result<SyncReport> {
-    let _lock = SyncLock::acquire(root, LOCK_WAIT)?.ok_or(Error::Busy)?;
-    sync_locked_with(root, embedder, progress, runner)
+    sync_with_runner_in(root, None, embedder, progress, runner)
+}
+
+/// Like [`sync_with_runner`], for the environment `env`; takes that environment's lock.
+pub fn sync_with_runner_in(
+    root: &Path,
+    env: Option<&str>,
+    embedder: &mut dyn Embedder,
+    progress: &mut dyn FnMut(Progress),
+    runner: &PdfRunner,
+) -> Result<SyncReport> {
+    let state = state_dir(root, env);
+    let _lock = SyncLock::acquire_in(&state, LOCK_WAIT)?.ok_or(Error::Busy)?;
+    sync_locked_with(root, env, embedder, progress, runner)
 }
 
 /// The work of a sync, for a caller that already holds the [`SyncLock`].
@@ -93,19 +126,30 @@ pub fn sync_locked(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
-    sync_locked_with(root, embedder, progress, &pipeline::pdf_runner()?)
+    sync_locked_in(root, None, embedder, progress)
+}
+
+/// Like [`sync_locked`], for the environment `env`.
+pub fn sync_locked_in(
+    root: &Path,
+    env: Option<&str>,
+    embedder: &mut dyn Embedder,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<SyncReport> {
+    sync_locked_with(root, env, embedder, progress, &pipeline::pdf_runner()?)
 }
 
 /// Wires the default stages to the folder and its index, then runs the sync.
 fn sync_locked_with(
     root: &Path,
+    env: Option<&str>,
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
     runner: &PdfRunner,
 ) -> Result<SyncReport> {
-    let config = config::load(root)?;
-    let (mut store, rebuilt) = pipeline::open_for_sync(root)?;
-    let source = pipeline::source(root, &config);
+    let config = config::load_env(root, env)?;
+    let (mut store, rebuilt) = pipeline::open_for_sync(&state_dir(root, env))?;
+    let source = pipeline::source(root, &config.source);
     let parser = pipeline::parser(root, runner);
     let chunker = pipeline::chunker();
     let stages = Stages {
@@ -113,7 +157,7 @@ fn sync_locked_with(
         parser: parser.as_ref(),
         chunker: chunker.as_ref(),
     };
-    let mut report = sync_stages(&stages, store.as_mut(), embedder, &config, progress)?;
+    let mut report = sync_stages(&stages, store.as_mut(), embedder, &config.chunk, progress)?;
     report.rebuilt = rebuilt;
     Ok(report)
 }
@@ -123,13 +167,13 @@ pub fn sync_stages(
     stages: &Stages,
     store: &mut dyn Store,
     embedder: &mut dyn Embedder,
-    config: &Config,
+    chunk: &config::Chunk,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
     let listing = stages.source.list()?;
     let mut skipped = listing.skipped;
     let model = embedder.model_id().to_owned();
-    let chunking = config::chunking_text(config);
+    let chunking = config::chunking_text(chunk);
     // A different model means every vector is stale, and other passage settings mean every
     // passage is cut differently; either way every file is read again.
     let rebuild = store.meta_get(MODEL_KEY)?.as_deref() != Some(model.as_str())
@@ -141,8 +185,8 @@ pub fn sync_stages(
         .collect();
     let plan = decide(stages, &listing.items, &stored, rebuild, &mut skipped);
     let limits = Limits {
-        max_chars: config.max_passage_chars,
-        overlap_chars: config.overlap_chars,
+        max_chars: chunk.max_passage_chars,
+        overlap_chars: chunk.overlap_chars,
     };
     let passages = chunk_changed(&plan.changed, stages.chunker, &limits)?;
     let embedded = embed_missing(store, embedder, &passages, &model, progress)?;

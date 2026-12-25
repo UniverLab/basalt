@@ -102,6 +102,7 @@ impl<F: FnMut() -> Result<Box<dyn Embedder>>> EmbedderSource for Source<F> {
     fn embedder(
         &mut self,
         _root: &Path,
+        _embed: &basalt_rag::config::Embed,
         _progress: &mut dyn FnMut(basalt_rag::Progress),
     ) -> Result<&mut dyn Embedder> {
         let made = (self.make)()?;
@@ -231,10 +232,10 @@ fn git_ignored_files_are_indexed_unless_the_config_says_otherwise() {
     assert_eq!(words_found(dir.path(), "drafted"), vec!["notes/drafts.md"]);
 
     let config = fs::read_to_string(dir.path().join("basalt.toml")).expect("config");
-    assert!(config.contains("respect_gitignore = false"), "{config}");
+    assert!(config.contains("# respect_gitignore = false"), "{config}");
     fs::write(
         dir.path().join("basalt.toml"),
-        config.replace("respect_gitignore = false", "respect_gitignore = true"),
+        config.replace("# respect_gitignore = false", "respect_gitignore = true"),
     )
     .expect("config written");
     let (report, _) = sync_counting(dir.path());
@@ -379,8 +380,15 @@ fn a_query_does_not_re_embed_the_folder_after_a_model_change() {
     write(dir.path(), "notes/seed.md", "Seed passage.\n");
     sync_counting(dir.path());
     let config = fs::read_to_string(dir.path().join("basalt.toml")).expect("config");
-    let changed = config.replace("intfloat/multilingual-e5-small", "someone/other-model");
-    assert_ne!(config, changed, "the model line must be there to change");
+    // The template comments the model out, so the test makes it a live setting first.
+    let changed = config.replace(
+        "# model = \"intfloat/multilingual-e5-small\"",
+        "model = \"someone/other-model\"",
+    );
+    assert!(
+        changed.contains("\nmodel = \"someone/other-model\""),
+        "the model must be a live setting: {changed}"
+    );
     fs::write(dir.path().join("basalt.toml"), changed).expect("config written");
     write(dir.path(), "notes/late.md", "Late passage.\n");
     assert_eq!(

@@ -13,7 +13,8 @@ use crate::contract::Store;
 use crate::contract::{CHUNKING_KEY, MODEL_KEY};
 use crate::error::Result;
 use crate::freshness::count_pending;
-use crate::index::index_path;
+use crate::index::index_file;
+use crate::init::state_dir;
 use crate::migrate::Layout;
 use crate::pipeline::{self, DEFAULT_MODEL};
 
@@ -208,17 +209,23 @@ impl Report {
 /// Infallible: a check that cannot run becomes a problem of the report. Reads only.
 #[must_use]
 pub fn status(root: &Path, home: &Path) -> Report {
+    status_in(root, None, home)
+}
+
+/// Like [`status`], for the environment `env`: its settings and its index.
+#[must_use]
+pub fn status_in(root: &Path, env: Option<&str>, home: &Path) -> Report {
     let footprint = pipeline::model_footprint(home);
     let mut report = Report {
         downloaded: footprint.downloaded,
         models_bytes: footprint.bytes,
         ..Report::default()
     };
-    match config::load(root) {
+    match config::load_env(root, env) {
         Ok(config) => {
-            report.model = config.model.clone();
+            report.model = config.embed.model.clone();
             check_model_supported(&config, &mut report);
-            check_index(root, &config, &mut report);
+            check_index(root, env, &config, &mut report);
         }
         Err(err) => report.problems.push(problem(
             Verdict::Broken,
@@ -241,21 +248,22 @@ fn problem(verdict: Verdict, message: impl Into<String>, fix: &str) -> Problem {
 }
 
 fn check_model_supported(config: &Config, report: &mut Report) {
-    if config.model != DEFAULT_MODEL {
+    if config.embed.model != DEFAULT_MODEL {
         report.problems.push(problem(
             Verdict::Broken,
             format!(
                 "basalt.toml asks for model {}, which this version of basalt-rag does not support",
-                config.model
+                config.embed.model
             ),
-            &format!("set model = \"{DEFAULT_MODEL}\" in basalt.toml, then run basalt-rag sync"),
+            &format!("set model = \"{DEFAULT_MODEL}\" under [embed] in basalt.toml, then run basalt-rag sync"),
         ));
     }
 }
 
 /// Reads the index's metadata; the index is opened only after its file is known to exist.
-fn check_index(root: &Path, config: &Config, report: &mut Report) {
-    let path = index_path(root);
+fn check_index(root: &Path, env: Option<&str>, config: &Config, report: &mut Report) {
+    let state = state_dir(root, env);
+    let path = index_file(&state);
     let Ok(meta) = fs::metadata(&path) else {
         report
             .problems
@@ -264,7 +272,7 @@ fn check_index(root: &Path, config: &Config, report: &mut Report) {
     };
     report.index_bytes = meta.len();
     report.last_sync = meta.modified().ok();
-    let outcome = pipeline::open_read_only(root)
+    let outcome = pipeline::open_read_only(&state)
         .and_then(|index| check_contents(root, config, index.as_ref(), report));
     if let Err(err) = outcome {
         report.problems.push(problem(
@@ -311,10 +319,10 @@ fn check_contents(
 fn check_index_model(config: &Config, index: &dyn Store, report: &mut Report) -> Result<()> {
     let stored = index.meta_get(MODEL_KEY)?;
     let message = match stored.as_deref() {
-        Some(model) if model == config.model => return Ok(()),
+        Some(model) if model == config.embed.model => return Ok(()),
         Some(model) => format!(
             "the index was made with model {model}, but basalt.toml asks for {}",
-            config.model
+            config.embed.model
         ),
         None => "the index records no model yet".to_owned(),
     };
@@ -325,7 +333,7 @@ fn check_index_model(config: &Config, index: &dyn Store, report: &mut Report) ->
 }
 
 fn check_chunking(config: &Config, index: &dyn Store, report: &mut Report) -> Result<()> {
-    let wanted = config::chunking_text(config);
+    let wanted = config::chunking_text(&config.chunk);
     let stored = index.meta_get(CHUNKING_KEY)?;
     if stored.as_deref() == Some(wanted.as_str()) {
         return Ok(());
@@ -346,7 +354,7 @@ fn check_pending(
     index: &dyn Store,
     report: &mut Report,
 ) -> Result<()> {
-    let listing = pipeline::listing(root, config)?;
+    let listing = pipeline::listing(root, &config.source)?;
     report.pending = count_pending(&listing.items, &index.files()?);
     if report.pending > 0 {
         report.problems.push(problem(

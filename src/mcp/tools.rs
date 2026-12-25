@@ -20,9 +20,6 @@ use crate::registry::{self, Registry};
 use crate::summary::sync_summary;
 use crate::Progress;
 
-/// Passages a search returns when `limit` is left out.
-pub const DEFAULT_LIMIT: usize = 5;
-
 /// What the agent asks `search` for.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SearchParams {
@@ -32,7 +29,8 @@ pub struct SearchParams {
     /// Names of the collections to search, as `collections` lists them. Leave it out to
     /// search every collection.
     pub collections: Option<Vec<String>>,
-    /// Most passages to return, from 1 to 10. Leave it out for 5.
+    /// Most passages to return, from 1 to 10. Leave it out for the `top_k` of basalt.toml
+    /// (5 when it does not say), never more than 10.
     pub limit: Option<usize>,
 }
 
@@ -74,22 +72,46 @@ pub fn search(
     cwd: &Path,
     params: &SearchParams,
 ) -> Result<Value> {
-    let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
+    search_in(source, registry, cwd, params, None)
+}
+
+/// Like [`search`], over the indexes of the environment `env`.
+pub fn search_in(
+    source: &mut dyn EmbedderSource,
+    registry: &Registry,
+    cwd: &Path,
+    params: &SearchParams,
+    env: Option<&str>,
+) -> Result<Value> {
+    let names = params.collections.clone().unwrap_or_default();
+    let selection = collections::select(registry, &names, names.is_empty(), cwd)?;
+    let settings = multi::settings_of(&selection, env)?;
+    // Without a limit, the file's top_k is used, held to what one answer may hold.
+    let limit = params
+        .limit
+        .unwrap_or_else(|| settings.retrieve.top_k.min(answer::MAX_HITS));
     if !(1..=answer::MAX_HITS).contains(&limit) {
         return Err(Error::BadLimit {
             limit,
             max: answer::MAX_HITS,
         });
     }
-    let names = params.collections.clone().unwrap_or_default();
-    let selection = collections::select(registry, &names, names.is_empty(), cwd)?;
+    let mode = settings
+        .retrieve
+        .mode
+        .parse::<Mode>()
+        .unwrap_or(Mode::Hybrid);
     let mut printer = ProgressPrinter::default();
+    let request = multi::Request {
+        text: &params.question,
+        mode,
+        limit,
+        no_sync: false,
+        env,
+    };
     let mut found = multi::search(
         &selection,
-        &params.question,
-        Mode::Hybrid,
-        limit,
-        false,
+        &request,
         &mut |event: Progress| printer.print(&event),
         source,
     )?;
@@ -102,7 +124,7 @@ pub fn search(
     }
     let Fit { hits, omitted } = answer::fit(std::mem::take(&mut found.hits));
     found.hits = hits;
-    let mut document = multi::to_json(&params.question, Mode::Hybrid, &found);
+    let mut document = multi::to_json(&params.question, mode, &found);
     if let Value::Object(map) = &mut document {
         map.insert("omitted".to_owned(), json!(omitted));
         map.insert("notice".to_owned(), json!(answer::notice(omitted)));
@@ -112,11 +134,22 @@ pub fn search(
 
 /// Brings one registered collection up to date and says what it did in one sentence.
 pub fn sync(source: &mut dyn EmbedderSource, registry: &Registry, name: &str) -> Result<Value> {
+    sync_in(source, registry, name, None)
+}
+
+/// Like [`sync`], for the environment `env`: its source and its index.
+pub fn sync_in(
+    source: &mut dyn EmbedderSource,
+    registry: &Registry,
+    name: &str,
+    env: Option<&str>,
+) -> Result<Value> {
     let folder = registry.resolve(name)?.clone();
     let mut printer = ProgressPrinter::default();
     let progress: &mut dyn FnMut(Progress) = &mut |event| printer.print(&event);
-    let embedder = source.embedder(&folder, progress)?;
-    let report = crate::sync::sync_with(&folder, embedder, progress)?;
+    let embed = crate::config::load_env(&folder, env)?.embed;
+    let embedder = source.embedder(&folder, &embed, progress)?;
+    let report = crate::sync::sync_with_in(&folder, env, embedder, progress)?;
     Ok(json!({
         "collection": name,
         "summary": sync_summary(&report),

@@ -216,7 +216,7 @@ pub fn estimate(plan: &Plan) -> Estimate {
         .collect();
     let files = folders
         .iter()
-        .map(|folder| scan(folder, &Config::default()).0.len())
+        .map(|folder| scan(folder, &Config::default().source).0.len())
         .sum();
     Estimate {
         files,

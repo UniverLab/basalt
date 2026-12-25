@@ -3,15 +3,30 @@
 
 use crate::contract::{Retriever, Store};
 use crate::error::{Error, Result};
-use crate::fuse::{rrf, RRF_K};
+use crate::fuse::{rrf, rrf_weighted, RRF_K};
 use crate::query::{Hit, Mode, Ranks};
 
 /// How many passages each search contributes to the fused ranking.
 pub const CANDIDATES: usize = 50;
 
+/// The weight of meaning in hybrid search when `basalt.toml` does not set `alpha`.
+pub const DEFAULT_ALPHA: f64 = 0.5;
+
 /// Ranks passages by words, by meaning, or by both fused with reciprocal rank fusion.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HybridRetriever;
+/// `alpha` is the weight of meaning in hybrid search; words get `1 - alpha`. At 0.5 the
+/// two weigh the same, which is plain reciprocal rank fusion.
+#[derive(Debug, Clone, Copy)]
+pub struct HybridRetriever {
+    pub alpha: f64,
+}
+
+impl Default for HybridRetriever {
+    fn default() -> Self {
+        Self {
+            alpha: DEFAULT_ALPHA,
+        }
+    }
+}
 
 impl Retriever for HybridRetriever {
     fn retrieve(
@@ -37,12 +52,20 @@ impl Retriever for HybridRetriever {
             })?;
             store.search_vector(vector, CANDIDATES)?
         };
-        let lists = match mode {
-            Mode::Words => vec![words.clone()],
-            Mode::Meaning => vec![meaning.clone()],
-            Mode::Hybrid => vec![words.clone(), meaning.clone()],
-        };
-        let fused: Vec<_> = rrf(&lists, RRF_K).into_iter().take(limit).collect();
+        let fused: Vec<_> = match mode {
+            Mode::Words => rrf(std::slice::from_ref(&words), RRF_K),
+            Mode::Meaning => rrf(std::slice::from_ref(&meaning), RRF_K),
+            Mode::Hybrid => rrf_weighted(
+                &[
+                    (2.0 * self.alpha, meaning.as_slice()),
+                    (2.0 * (1.0 - self.alpha), words.as_slice()),
+                ],
+                RRF_K,
+            ),
+        }
+        .into_iter()
+        .take(limit)
+        .collect();
         let ids: Vec<i64> = fused.iter().map(|f| f.id).collect();
         let found = store.passages(&ids)?;
         Ok(found

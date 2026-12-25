@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 
@@ -57,7 +57,11 @@ enum Command {
         name: Option<String>,
     },
     /// Read the Markdown, text and PDF files of the collection and bring the index up to date
-    Sync,
+    Sync {
+        /// Environment whose [env.NAME] source and store replace the base ones
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
+    },
     /// Start a collection in each folder Canopy indexes, carry its exclusions over and sync
     /// them. Reads Canopy's folder only and asks before doing anything. Safe to run again.
     Import {
@@ -71,9 +75,21 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Print the settings the collection resolves to, with every default filled in
+    Config {
+        /// Print one JSON document instead of the TOML text
+        #[arg(long)]
+        json: bool,
+        /// Environment whose [env.NAME] sections replace the base ones
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
+    },
     /// Say whether the collection is ready, out of date or broken, and what to do about it.
     /// Changes nothing and downloads nothing; exits 1 only when it is broken.
     Status {
+        /// Environment to check: its own source settings and index
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
         /// Print one JSON document instead of text
         #[arg(long)]
         json: bool,
@@ -92,12 +108,15 @@ enum Command {
         /// Print one JSON document instead of text
         #[arg(long)]
         json: bool,
-        /// Most passages to print
-        #[arg(long, default_value_t = 5, value_parser = parse_limit)]
-        limit: usize,
-        /// words, meaning, or hybrid (both, merged)
-        #[arg(long, default_value = "hybrid", value_parser = str::parse::<Mode>)]
-        mode: Mode,
+        /// Most passages to print (default: [retrieve] top_k of basalt.toml, 5 without a file)
+        #[arg(long, value_parser = parse_limit)]
+        limit: Option<usize>,
+        /// words, meaning, or hybrid, merged (default: [retrieve] mode of basalt.toml)
+        #[arg(long, value_parser = str::parse::<Mode>)]
+        mode: Option<Mode>,
+        /// Environment whose [env.NAME] source and store replace the base ones
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
         /// Answer from the index as it is, without checking for changed files first
         #[arg(long)]
         no_sync: bool,
@@ -136,6 +155,9 @@ enum Command {
         /// Fail (exit 1) when hybrid recall is below this value, for use in CI
         #[arg(long, value_name = "RECALL")]
         min_recall: Option<f64>,
+        /// Environment whose index is measured
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
     },
     /// Serve the collections to an agent over MCP (standard input and output), or print the
     /// configuration to paste for a client with `--config`
@@ -143,6 +165,9 @@ enum Command {
         /// Print the configuration for this client and exit: claude, codex, gemini or generic
         #[arg(long, value_name = "CLIENT", value_parser = str::parse::<Client>)]
         config: Option<Client>,
+        /// Environment whose indexes the tools search and sync
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
     },
 }
 
@@ -162,15 +187,16 @@ enum CollectionsAction {
     },
 }
 
-/// The arguments of one `query`.
+/// The arguments of one `query`. A `None` limit or mode is read from `basalt.toml`.
 struct Search {
     text: String,
     json: bool,
-    limit: usize,
-    mode: Mode,
+    limit: Option<usize>,
+    mode: Option<Mode>,
     no_sync: bool,
     names: Vec<String>,
     all: bool,
+    env: Option<String>,
 }
 
 /// `--limit` must be a whole number of at least 1.
@@ -187,7 +213,7 @@ fn main() -> ExitCode {
         cli.command,
         Command::Query { json: true, .. }
             | Command::Eval { json: true, .. }
-            | Command::Status { json: true }
+            | Command::Status { json: true, .. }
     );
     match run(cli.command) {
         Ok(code) => code,
@@ -205,13 +231,16 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init { path, name } => cmd_init(path, name.as_deref()).map(|()| ExitCode::SUCCESS),
-        Command::Sync => cmd_sync().map(|()| ExitCode::SUCCESS),
+        Command::Sync { env } => cmd_sync(env.as_deref()).map(|()| ExitCode::SUCCESS),
         Command::Import {
             source: Source::Canopy,
             yes,
             dry_run,
         } => cmd_import(yes, dry_run).map(|()| ExitCode::SUCCESS),
-        Command::Status { json } => cmd_status(json),
+        Command::Status { json, env } => cmd_status(json, env.as_deref()),
+        Command::Config { json, env } => {
+            cmd_config(json, env.as_deref()).map(|()| ExitCode::SUCCESS)
+        }
         Command::InternalPdfExtract { path } => basalt_rag::pdf::child::run_child(&path)
             .map_err(Error::Internal)
             .map(|()| ExitCode::SUCCESS),
@@ -223,6 +252,7 @@ fn run(command: Command) -> Result<ExitCode> {
             no_sync,
             names,
             all,
+            env,
         } => cmd_query(&Search {
             text: words.join(" "),
             json,
@@ -231,6 +261,7 @@ fn run(command: Command) -> Result<ExitCode> {
             no_sync,
             names,
             all,
+            env,
         }),
         Command::Collections { action } => cmd_collections(action).map(|()| ExitCode::SUCCESS),
         Command::Eval {
@@ -239,16 +270,20 @@ fn run(command: Command) -> Result<ExitCode> {
             failures,
             json,
             min_recall,
-        } => cmd_eval(set, k, failures, json, min_recall).map(|()| ExitCode::SUCCESS),
+            env,
+        } => {
+            cmd_eval(set, k, failures, json, min_recall, env.as_deref()).map(|()| ExitCode::SUCCESS)
+        }
         Command::Mcp {
             config: Some(client),
+            ..
         } => {
             println!("{}", config_text(client));
             Ok(ExitCode::SUCCESS)
         }
-        Command::Mcp { config: None } => {
-            serve_stdio(Box::new(CachedLoader::default())).map(|()| ExitCode::SUCCESS)
-        }
+        Command::Mcp { config: None, env } => check_mcp_env(env.as_deref())
+            .and_then(|()| serve_stdio(Box::new(CachedLoader::default()), env))
+            .map(|()| ExitCode::SUCCESS),
     }
 }
 
@@ -289,14 +324,15 @@ fn cmd_init(path: Option<PathBuf>, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_sync() -> Result<()> {
+fn cmd_sync(env: Option<&str>) -> Result<()> {
     let root = collection_root(&cwd()?)?;
+    check_env([root.as_path()], env)?;
     let mut registry = load_registry()?;
     if let Some(name) = collections::ensure_registered(&root, &mut registry)? {
         eprintln!("Registered {} as {name}.", root.display());
     }
     let mut progress = ProgressPrinter::default();
-    let report = sync(&root, &mut |event| progress.print(&event))?;
+    let report = basalt_rag::sync::sync_in(&root, env, &mut |event| progress.print(&event))?;
     if report.rebuilt {
         println!("The index was made by an older version and could not be upgraded, so it was rebuilt from the folder.");
     }
@@ -351,10 +387,21 @@ fn confirm() -> Result<bool> {
     ))
 }
 
-fn cmd_status(json: bool) -> Result<ExitCode> {
+fn cmd_config(json: bool, env: Option<&str>) -> Result<()> {
+    let root = collection_root(&cwd()?)?;
+    let config = basalt_rag::config::load_env(&root, env)?;
+    if json {
+        println!("{}", basalt_rag::config::render::json(&config)?);
+    } else {
+        print!("{}", basalt_rag::config::render::text(&config)?);
+    }
+    Ok(())
+}
+
+fn cmd_status(json: bool, env: Option<&str>) -> Result<ExitCode> {
     let root = collection_root(&cwd()?)?;
     let home = basalt_rag::embed::default_home()?;
-    let report = basalt_rag::status::status(&root, &home);
+    let report = basalt_rag::status::status_in(&root, env, &home);
     if json {
         println!("{}", report.to_json());
     } else {
@@ -366,13 +413,26 @@ fn cmd_status(json: bool) -> Result<ExitCode> {
 fn cmd_query(search: &Search) -> Result<ExitCode> {
     let registry = load_registry()?;
     let selection = collections::select(&registry, &search.names, search.all, &cwd()?)?;
+    let settings = multi::settings_of(&selection, search.env.as_deref())?;
+    let mode = match search.mode {
+        Some(mode) => mode,
+        None => settings
+            .retrieve
+            .mode
+            .parse::<Mode>()
+            .unwrap_or(Mode::Hybrid),
+    };
+    let request = multi::Request {
+        text: &search.text,
+        mode,
+        limit: search.limit.unwrap_or(settings.retrieve.top_k),
+        no_sync: search.no_sync,
+        env: search.env.as_deref(),
+    };
     let printer = RefCell::new(ProgressPrinter::default());
     let answer = multi::search(
         &selection,
-        &search.text,
-        search.mode,
-        search.limit,
-        search.no_sync,
+        &request,
         &mut |event| printer.borrow_mut().print(&event),
         &mut FreshLoader::default(),
     )?;
@@ -390,7 +450,7 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
             Some(problem) if failed && selection.len() == 1 => {
                 println!("{}", problem_error_json(problem));
             }
-            _ => println!("{}", to_json(&search.text, search.mode, &answer)),
+            _ => println!("{}", to_json(&search.text, mode, &answer)),
         }
     } else if !failed {
         print_hits(&answer.hits, &search.text);
@@ -402,14 +462,46 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
     })
 }
 
+/// `mcp` serves every registered collection, so `--env` is checked against those folders.
+fn check_mcp_env(env: Option<&str>) -> Result<()> {
+    if env.is_none() {
+        return Ok(());
+    }
+    let registry = load_registry()?;
+    check_env(
+        registry.entries().into_iter().map(|(_, folder)| folder),
+        env,
+    )
+}
+
+/// Refuses `--env` before any work: it must be defined by one of `folders` that exist. Without
+/// `--env` nothing is checked; with no folder to check, the name is accepted.
+fn check_env<'a>(folders: impl IntoIterator<Item = &'a Path>, env: Option<&str>) -> Result<()> {
+    if env.is_none() {
+        return Ok(());
+    }
+    let mut first_error = None;
+    for folder in folders.into_iter().filter(|folder| folder.is_dir()) {
+        match basalt_rag::config::load_env(folder, env) {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                first_error.get_or_insert(err);
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 fn cmd_eval(
     set: Option<PathBuf>,
     k: usize,
     failures: bool,
     json: bool,
     min_recall: Option<f64>,
+    env: Option<&str>,
 ) -> Result<()> {
     let root = collection_root(&cwd()?)?;
+    check_env([root.as_path()], env)?;
     let path = match set {
         Some(path) => cwd()?.join(path),
         None => root.join(QA_FILE),
@@ -419,8 +511,10 @@ fn cmd_eval(
         source,
     })?;
     let mut progress = ProgressPrinter::default();
-    let mut embedder = load_for_collection(&root, &mut |event| progress.print(&event))?;
-    let report = eval::run(&root, &qa, k, embedder.as_mut())?;
+    let config = basalt_rag::config::load_env(&root, env)?;
+    let mut embedder =
+        load_for_collection(&root, &config.embed, &mut |event| progress.print(&event))?;
+    let report = eval::run_in(&root, env, &qa, k, embedder.as_mut())?;
     if let Some(min) = min_recall {
         eval::require_recall(&report, min)?;
     }

@@ -64,7 +64,13 @@ pub struct Index {
 /// Path of the index file for a collection root.
 #[must_use]
 pub fn index_path(root: &Path) -> PathBuf {
-    root.join(INDEX_DIR).join(INDEX_FILE)
+    index_file(&root.join(INDEX_DIR))
+}
+
+/// Path of the index file inside a state folder (`.basalt`, or `.basalt/env/NAME`).
+#[must_use]
+pub fn index_file(state: &Path) -> PathBuf {
+    state.join(INDEX_FILE)
 }
 
 /// SHA-256 of `bytes`, in lowercase hex.
@@ -77,15 +83,20 @@ impl Index {
     /// Opens the index, creating the file and its tables when they do not exist yet. An
     /// older layout is upgraded first; a newer one fails and is left untouched.
     pub fn open(root: &Path) -> Result<Self> {
-        let dir = root.join(INDEX_DIR);
-        fs::create_dir_all(&dir).map_err(|source| Error::Io {
-            path: dir.clone(),
+        Self::open_in(&root.join(INDEX_DIR))
+    }
+
+    /// Like [`Index::open`], for the index kept in the state folder `state`.
+    pub fn open_in(state: &Path) -> Result<Self> {
+        fs::create_dir_all(state).map_err(|source| Error::Io {
+            path: state.to_path_buf(),
             source,
         })?;
         crate::sqlite_ext::register_extension();
-        let mut conn = Connection::open(index_path(root))?;
+        let path = index_file(state);
+        let mut conn = Connection::open(&path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        bring_up_to_date(&mut conn, &index_path(root))?;
+        bring_up_to_date(&mut conn, &path)?;
         conn.execute_batch(SCHEMA)?;
         vectors::create_tables(&conn)?;
         conn.execute(
@@ -99,13 +110,18 @@ impl Index {
     /// cannot be upgraded is a copy of the folder: it is deleted and built again. A newer
     /// index is never deleted; the call fails instead.
     pub fn open_for_sync(root: &Path) -> Result<(Self, bool)> {
-        let path = index_path(root);
+        Self::open_for_sync_in(&root.join(INDEX_DIR))
+    }
+
+    /// Like [`Index::open_for_sync`], for the index kept in the state folder `state`.
+    pub fn open_for_sync_in(state: &Path) -> Result<(Self, bool)> {
+        let path = index_file(state);
         if path.is_file() {
             match file_layout(&path) {
                 Ok(Layout::Newer(_)) => return Err(Error::NewerIndex { path }),
-                Ok(Layout::Current) => return Ok((Self::open(root)?, false)),
+                Ok(Layout::Current) => return Ok((Self::open_in(state)?, false)),
                 Ok(Layout::Older(_)) => {
-                    if let Ok(index) = Self::open(root) {
+                    if let Ok(index) = Self::open_in(state) {
                         return Ok((index, false));
                     }
                 }
@@ -115,15 +131,20 @@ impl Index {
                 path: path.clone(),
                 source,
             })?;
-            return Ok((Self::open(root)?, true));
+            return Ok((Self::open_in(state)?, true));
         }
-        Ok((Self::open(root)?, false))
+        Ok((Self::open_in(state)?, false))
     }
 
     /// Opens an existing index for reading only. It creates nothing and writes nothing, so
     /// `status` can use it. Fails when there is no index, or when the file is not a database.
     pub fn open_read_only(root: &Path) -> Result<Self> {
-        let path = index_path(root);
+        Self::open_read_only_in(&root.join(INDEX_DIR))
+    }
+
+    /// Like [`Index::open_read_only`], for the index kept in the state folder `state`.
+    pub fn open_read_only_in(state: &Path) -> Result<Self> {
+        let path = index_file(state);
         if !path.is_file() {
             return Err(Error::Db(format!(
                 "there is no index yet at {}",
@@ -166,13 +187,19 @@ impl Index {
     /// Opens an index that `sync` has already built, upgrading an older layout in place;
     /// fails when there is none, or when it is newer than this build.
     pub fn open_existing(root: &Path) -> Result<Self> {
-        if !index_path(root).is_file() {
+        Self::open_existing_in(&root.join(INDEX_DIR))
+    }
+
+    /// Like [`Index::open_existing`], for the index kept in the state folder `state`.
+    pub fn open_existing_in(state: &Path) -> Result<Self> {
+        let path = index_file(state);
+        if !path.is_file() {
             return Err(Error::Db(format!(
                 "there is no index yet at {}",
-                index_path(root).display()
+                path.display()
             )));
         }
-        Self::open(root)
+        Self::open_in(state)
     }
 
     /// Replaces every passage and vector with `entries` and `vectors`, and records `model`.

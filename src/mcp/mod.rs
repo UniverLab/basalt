@@ -37,6 +37,7 @@ const SERVER_INSTRUCTIONS: &str = "Basalt searches the person's own document col
 #[derive(Clone)]
 pub struct BasaltServer {
     source: Arc<Mutex<Box<dyn EmbedderSource + Send>>>,
+    env: Option<String>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -51,12 +52,13 @@ impl EmbedderSource for CachedLoader {
     fn embedder(
         &mut self,
         root: &Path,
+        embed: &crate::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Outcome<&mut dyn Embedder> {
-        let model = crate::config::load(root)?.model;
+        let model = embed.model.clone();
         let current = self.held.as_ref().is_some_and(|(held, _)| *held == model);
         if !current {
-            self.held = Some((model, load_for_collection(root, progress)?));
+            self.held = Some((model, load_for_collection(root, embed, progress)?));
         }
         let (_, embedder) = self
             .held
@@ -68,11 +70,12 @@ impl EmbedderSource for CachedLoader {
 
 #[tool_router]
 impl BasaltServer {
-    /// A server that takes its embedders from `source`.
+    /// A server that takes its embedders from `source` and searches the environment `env`.
     #[must_use]
-    pub fn new(source: Box<dyn EmbedderSource + Send>) -> Self {
+    pub fn new(source: Box<dyn EmbedderSource + Send>, env: Option<String>) -> Self {
         Self {
             source: Arc::new(Mutex::new(source)),
+            env,
             tool_router: Self::tool_router(),
         }
     }
@@ -89,12 +92,13 @@ impl BasaltServer {
     #[tool(name = "search", description = SEARCH_DESCRIPTION)]
     async fn search(&self, Parameters(params): Parameters<SearchParams>) -> ToolResult {
         let source = Arc::clone(&self.source);
+        let env = self.env.clone();
         blocking(move || {
             let registry = tools::load_registry()?;
             let cwd = current_dir()?;
             let mut guard = lock(&source);
             let source: &mut dyn EmbedderSource = &mut **guard;
-            tools::search(source, &registry, &cwd, &params)
+            tools::search_in(source, &registry, &cwd, &params, env.as_deref())
         })
         .await
     }
@@ -102,11 +106,12 @@ impl BasaltServer {
     #[tool(name = "sync", description = SYNC_DESCRIPTION)]
     async fn sync(&self, Parameters(params): Parameters<SyncParams>) -> ToolResult {
         let source = Arc::clone(&self.source);
+        let env = self.env.clone();
         blocking(move || {
             let registry = tools::load_registry()?;
             let mut guard = lock(&source);
             let source: &mut dyn EmbedderSource = &mut **guard;
-            tools::sync(source, &registry, &params.collection)
+            tools::sync_in(source, &registry, &params.collection, env.as_deref())
         })
         .await
     }
@@ -165,15 +170,15 @@ fn current_dir() -> Outcome<PathBuf> {
     })
 }
 
-/// Serves MCP over standard input and output until the client closes them. Blocks the
-/// calling thread while it serves.
-pub fn serve_stdio(source: Box<dyn EmbedderSource + Send>) -> Outcome<()> {
+/// Serves MCP over standard input and output until the client closes them, searching and
+/// syncing the environment `env`. Blocks the calling thread while it serves.
+pub fn serve_stdio(source: Box<dyn EmbedderSource + Send>, env: Option<String>) -> Outcome<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|err| Error::Internal(format!("the MCP runtime did not start: {err}")))?;
     runtime.block_on(async {
-        let service = BasaltServer::new(source)
+        let service = BasaltServer::new(source, env)
             .serve(rmcp::transport::stdio())
             .await
             .map_err(|err| Error::Internal(format!("the MCP handshake failed: {err}")))?;
