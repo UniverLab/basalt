@@ -255,7 +255,7 @@ fn build_and_score(
         store.as_ref(),
         &config,
         &plan.questions,
-        k,
+        eval::Scope { k, counted: None },
         model.as_mut(),
         models_reranker.as_deref(),
     )?;

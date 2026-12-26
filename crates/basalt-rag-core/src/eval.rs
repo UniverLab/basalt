@@ -377,8 +377,18 @@ impl Sums {
     }
 }
 
+/// What a score counts: the cutoff, and which expected sources count.
+#[derive(Debug, Clone, Copy)]
+pub struct Scope<'a> {
+    /// How many results count.
+    pub k: usize,
+    /// Paths whose expected sources count. `None` counts the paths the store holds; a comparison
+    /// passes the paths both of its sides hold, so that both sides average over the same questions.
+    pub counted: Option<&'a HashSet<String>>,
+}
+
 /// The paths of the files that the index holds passages for.
-fn indexed_paths(store: &dyn Store) -> Result<HashSet<String>> {
+pub(crate) fn indexed_paths(store: &dyn Store) -> Result<HashSet<String>> {
     Ok(store
         .files()?
         .into_iter()
@@ -411,7 +421,7 @@ pub fn run_in(
         store.as_ref(),
         &config,
         &questions,
-        k,
+        Scope { k, counted: None },
         embedder,
         reranker,
     )?;
@@ -450,11 +460,19 @@ pub fn score(
     store: &dyn Store,
     config: &config::Config,
     questions: &[Question],
-    k: usize,
+    scope: Scope<'_>,
     embedder: &mut dyn Embedder,
     reranker: Option<&dyn Reranker>,
 ) -> Result<Report> {
-    let indexed = indexed_paths(store)?;
+    let k = scope.k;
+    let own;
+    let indexed: &HashSet<String> = match scope.counted {
+        Some(counted) => counted,
+        None => {
+            own = indexed_paths(store)?;
+            &own
+        }
+    };
     let rows = rows(reranker.is_some());
     let primary = primary_index(&rows, &primary_name(&config.retrieve, reranker.is_some()));
     let mut sums = vec![Sums::default(); rows.len()];

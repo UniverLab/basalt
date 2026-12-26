@@ -11,7 +11,7 @@ mod suite;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use basalt_rag_core::contract::{Commit, Store};
+use basalt_rag_core::contract::{Commit, Store, WordRule};
 use basalt_rag_core::embed::DIMENSIONS;
 use basalt_rag_core::error::Error;
 use basalt_rag_core::filter::parse;
@@ -422,7 +422,9 @@ fn a_leftover_passage_of_an_old_generation_is_never_returned_and_the_next_sync_r
         );
     }
     let filter = parse("path ~ \"*\"").expect("parses");
-    let hits = store.search_words("stale", &filter, 10).expect("searched");
+    let hits = store
+        .search_words("stale", WordRule::EveryWord, &filter, 10)
+        .expect("searched");
     assert!(
         hits.is_empty(),
         "a passage of an old generation came back: {hits:?}"

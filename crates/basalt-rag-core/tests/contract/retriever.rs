@@ -50,6 +50,36 @@ pub fn check_retriever(retriever: &dyn Retriever, store: &dyn Store) {
     assert_eq!(hybrid[0].ranks.meaning, Some(1));
     assert!(hybrid[0].score > hybrid[1].score);
 
+    // A question of which a passage holds only some words: hybrid search finds that passage by
+    // its word, while words mode, which needs every word, finds none.
+    let partial = retriever
+        .retrieve(
+            store,
+            "alpha zeta",
+            Some(&unit(1)),
+            Mode::Hybrid,
+            &Filter::default(),
+            10,
+        )
+        .unwrap();
+    let by_word = partial
+        .iter()
+        .find(|hit| hit.entry.file == "a.md")
+        .expect("hybrid search finds a.md, which holds alpha");
+    assert_eq!(by_word.found_by, Mode::Hybrid);
+    assert_eq!(by_word.ranks.words, Some(1));
+    assert!(retriever
+        .retrieve(
+            store,
+            "alpha zeta",
+            None,
+            Mode::Words,
+            &Filter::default(),
+            10
+        )
+        .unwrap()
+        .is_empty());
+
     let limited = retriever
         .retrieve(
             store,

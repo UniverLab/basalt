@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::chunk::Passage;
 pub use crate::contract::{Commit, Entry, FileRecord, Found};
-use crate::contract::{Counts, FieldSummary, Store};
+use crate::contract::{Counts, FieldSummary, Store, WordRule};
 use crate::embed::DIMENSIONS;
 use crate::error::{Error, Result};
 use crate::filter::Filter;
@@ -492,11 +492,23 @@ impl Index {
 /// The tokenizer folds case and accents, so `calibracion` also matches `calibración`.
 #[must_use]
 pub fn match_expression(text: &str) -> Option<String> {
+    joined_terms(text, " ")
+}
+
+/// Turns free text into an FTS5 expression where a passage matches with at least one word:
+/// the same quoted terms as [`match_expression`], joined with `OR`.
+#[must_use]
+pub fn match_any_expression(text: &str) -> Option<String> {
+    joined_terms(text, " OR ")
+}
+
+/// Each word of `text` as a quoted FTS5 term, joined with `separator`; `None` without words.
+fn joined_terms(text: &str, separator: &str) -> Option<String> {
     let terms: Vec<String> = text
         .split_whitespace()
         .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
         .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
+    (!terms.is_empty()).then(|| terms.join(separator))
 }
 
 impl Store for Index {
@@ -508,8 +520,18 @@ impl Store for Index {
         self.file_rows()
     }
 
-    fn search_words(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<i64>> {
-        let Some(expression) = match_expression(text) else {
+    fn search_words(
+        &self,
+        text: &str,
+        rule: WordRule,
+        filter: &Filter,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
+        let expression = match rule {
+            WordRule::EveryWord => match_expression(text),
+            WordRule::AnyWord => match_any_expression(text),
+        };
+        let Some(expression) = expression else {
             return Ok(Vec::new());
         };
         self.search_filtered(&expression, filter, limit)

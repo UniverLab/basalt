@@ -1,7 +1,7 @@
 //! The `Store` contract suite.
 
 use basalt_rag_core::chunk::Passage;
-use basalt_rag_core::contract::{Counts, Store};
+use basalt_rag_core::contract::{Counts, Store, WordRule};
 use basalt_rag_core::embed::DIMENSIONS;
 use basalt_rag_core::filter::{self, Filter, Value};
 use basalt_rag_core::frontmatter::Field;
@@ -122,7 +122,9 @@ pub fn check_filters(store: &mut dyn Store) {
     ];
     for (where_text, expected) in cases {
         let filter: Filter = filter::parse(where_text).expect("the condition parses");
-        let words = store.search_words("omega", &filter, 10).unwrap();
+        let words = store
+            .search_words("omega", WordRule::EveryWord, &filter, 10)
+            .unwrap();
         let meaning = store.search_vector(&unit(0), &filter, 10).unwrap();
         for ids in [words, meaning] {
             let mut files: Vec<String> = store
@@ -145,11 +147,11 @@ pub fn check_store(store: &mut dyn Store) {
     assert!(store.files().unwrap().is_empty());
     assert_eq!(store.meta_get("missing").unwrap(), None);
     assert!(store
-        .search_words("alpha", &Filter::default(), 10)
+        .search_words("alpha", WordRule::EveryWord, &Filter::default(), 10)
         .unwrap()
         .is_empty());
     assert!(store
-        .search_words("   ", &Filter::default(), 10)
+        .search_words("   ", WordRule::EveryWord, &Filter::default(), 10)
         .unwrap()
         .is_empty());
 
@@ -170,9 +172,30 @@ pub fn check_store(store: &mut dyn Store) {
         .collect();
     assert_eq!(paths, ["a.md", "b.md"]);
 
-    let words = store.search_words("alpha", &Filter::default(), 10).unwrap();
+    let words = store
+        .search_words("alpha", WordRule::EveryWord, &Filter::default(), 10)
+        .unwrap();
     assert_eq!(words.len(), 1, "one passage has the word alpha");
     assert_eq!(store.passages(&words).unwrap()[0].entry.file, "a.md");
+
+    // Any-word search finds a passage that holds only one of the words; every-word search
+    // needs all of them, so it finds none. `zeta` is in no passage.
+    let any = store
+        .search_words("alpha zeta", WordRule::AnyWord, &Filter::default(), 10)
+        .unwrap();
+    assert_eq!(any.len(), 1, "a.md holds alpha, one of the two words");
+    assert_eq!(store.passages(&any).unwrap()[0].entry.file, "a.md");
+    let every = store
+        .search_words("alpha zeta", WordRule::EveryWord, &Filter::default(), 10)
+        .unwrap();
+    assert!(every.is_empty(), "no passage holds both words");
+    // Text that looks like query syntax is searched as words under both rules.
+    for rule in [WordRule::AnyWord, WordRule::EveryWord] {
+        let syntax = "alpha\" AND NEAR(*) -gamma (";
+        assert!(store
+            .search_words(syntax, rule, &Filter::default(), 10)
+            .is_ok());
+    }
 
     let nearest = store
         .search_vector(&unit(1), &Filter::default(), 1)
@@ -201,7 +224,7 @@ pub fn check_store(store: &mut dyn Store) {
         })
         .unwrap();
     assert!(store
-        .search_words("alpha", &Filter::default(), 10)
+        .search_words("alpha", WordRule::EveryWord, &Filter::default(), 10)
         .unwrap()
         .is_empty());
     assert_eq!(store.counts().unwrap().passages, 1);

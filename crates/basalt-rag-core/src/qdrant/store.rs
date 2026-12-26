@@ -4,7 +4,7 @@ use serde_json::{json, Value as Json};
 
 use super::http;
 use super::{Transport, Verb};
-use crate::contract::{Commit, Counts, FieldSummary, FileRecord, Found, Store};
+use crate::contract::{Commit, Counts, FieldSummary, FileRecord, Found, Store, WordRule};
 use crate::error::Result;
 use crate::filter::Filter;
 use crate::frontmatter::Field;
@@ -144,8 +144,14 @@ impl Store for QdrantStore {
         self.file_records()
     }
 
-    fn search_words(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<i64>> {
-        self.search_words_ids(text, filter, limit)
+    fn search_words(
+        &self,
+        text: &str,
+        rule: WordRule,
+        filter: &Filter,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
+        self.search_words_ids(text, rule, filter, limit)
     }
 
     fn search_vector(&self, vector: &[f32], filter: &Filter, limit: usize) -> Result<Vec<i64>> {

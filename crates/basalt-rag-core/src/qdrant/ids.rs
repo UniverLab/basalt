@@ -67,6 +67,14 @@ pub fn tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `text` holds every one of `terms`, folded the same way as [`tokens`]. Terms that
+/// are already folded words, as [`tokens`] returns them, are compared as they are.
+#[must_use]
+pub fn has_all_terms(text: &str, terms: &[String]) -> bool {
+    let words = tokens(text);
+    terms.iter().all(|term| words.contains(term))
+}
+
 /// The 32-bit term id of a folded word: the first four bytes of its SHA-256.
 #[must_use]
 pub fn term_id(token: &str) -> u32 {
@@ -102,6 +110,14 @@ mod tests {
             vec!["calibracion", "nandu", "2"]
         );
         assert!(tokens(" -- ").is_empty());
+    }
+
+    #[test]
+    fn a_passage_holds_every_term_once_both_are_folded() {
+        let terms = tokens("Calibración alfa");
+        assert!(has_all_terms("alfa, CALIBRACION", &terms));
+        assert!(!has_all_terms("calibracion", &terms));
+        assert!(has_all_terms("anything", &[]));
     }
 
     #[test]

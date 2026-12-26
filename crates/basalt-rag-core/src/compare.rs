@@ -4,7 +4,7 @@
 //! to compare two indexes that were not built alike (other settings, or other documents), unless
 //! asked to. It reads both stores and changes nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -157,8 +157,14 @@ pub fn compare(
             different.join("; ")
         )));
     }
-    let side_a = side(root, &first, &questions, k, a_models)?;
-    let side_b = side(root, &second, &questions, k, b_models)?;
+    // Both sides score the same questions: an expected source counts when either side holds it,
+    // and the side that lacks it gets a miss for it.
+    let counted: HashSet<String> = eval::indexed_paths(first.store.as_ref())?
+        .union(&eval::indexed_paths(second.store.as_ref())?)
+        .cloned()
+        .collect();
+    let side_a = side(root, &first, &questions, k, &counted, a_models)?;
+    let side_b = side(root, &second, &questions, k, &counted, b_models)?;
     let difference = minus(&side_a.measures, &side_b.measures);
     let disagreements =
         disagreements(root, (&first, a_models), (&second, b_models), &questions, k)?;
@@ -293,9 +299,10 @@ fn side(
     target: &Target,
     questions: &[Question],
     k: usize,
+    counted: &HashSet<String>,
     models: &mut Models<'_>,
 ) -> Result<Side> {
-    let quality = quality(root, target, questions, k, models)?;
+    let quality = quality(root, target, questions, k, counted, models)?;
     let times = query_times(root, target, questions, k, models)?;
     let (p50_ms, p95_ms) =
         percentiles(&times).map_or((None, None), |(p50, p95)| (Some(p50), Some(p95)));
@@ -312,12 +319,14 @@ fn side(
     })
 }
 
-/// The mean recall, MRR and nDCG of the configured mode, scored as `eval` scores it.
+/// The mean recall, MRR and nDCG of the configured mode, scored as `eval` scores it, over the
+/// questions with an expected source in `counted`.
 fn quality(
     root: &Path,
     target: &Target,
     questions: &[Question],
     k: usize,
+    counted: &HashSet<String>,
     models: &mut Models<'_>,
 ) -> Result<eval::ModeScore> {
     let embedder = models.embedder.as_deref_mut().ok_or_else(|| {
@@ -328,7 +337,10 @@ fn quality(
         target.store.as_ref(),
         &target.config,
         questions,
-        k,
+        eval::Scope {
+            k,
+            counted: Some(counted),
+        },
         embedder,
         None,
     )?;

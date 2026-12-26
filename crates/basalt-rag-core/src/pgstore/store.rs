@@ -11,7 +11,7 @@ use postgres_rustls::MakeTlsConnector;
 use super::address::{self, Transport};
 use super::sql::{admin_sql, check_schema, needed_for, setup_error};
 use super::{fields, read, write};
-use crate::contract::{Commit, Counts, FieldSummary, FileRecord, Found, Store};
+use crate::contract::{Commit, Counts, FieldSummary, FileRecord, Found, Store, WordRule};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::migrate::Layout;
@@ -186,9 +186,15 @@ impl Store for PgStore {
         read::files(&mut client, self)
     }
 
-    fn search_words(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<i64>> {
+    fn search_words(
+        &self,
+        text: &str,
+        rule: WordRule,
+        filter: &Filter,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
         let mut client = self.lock()?;
-        read::search_words(&mut client, self, text, filter, limit)
+        read::search_words(&mut client, self, text, rule, filter, limit)
     }
 
     fn search_vector(&self, vector: &[f32], filter: &Filter, limit: usize) -> Result<Vec<i64>> {

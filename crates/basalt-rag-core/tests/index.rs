@@ -12,7 +12,7 @@
 use std::fs;
 
 use basalt_rag_core::chunk::Passage;
-use basalt_rag_core::contract::Store as _;
+use basalt_rag_core::contract::{Store as _, WordRule};
 use basalt_rag_core::embed::DIMENSIONS;
 use basalt_rag_core::filter::Filter;
 use basalt_rag_core::index::{index_path, sha256_hex, Commit, Entry, FileRecord, Index};
@@ -308,7 +308,7 @@ fn parents_link_their_passages_and_passages_without_one_have_none() {
         .expect("commit");
 
     let ids = index
-        .search_words("part", &Filter::default(), 10)
+        .search_words("part", WordRule::EveryWord, &Filter::default(), 10)
         .expect("search");
     let parents = index.parent_ids(&ids).expect("parent ids");
     assert_eq!(parents.len(), 2);
@@ -325,7 +325,7 @@ fn parents_link_their_passages_and_passages_without_one_have_none() {
         (1, 5)
     );
     let lone_id = index
-        .search_words("alone", &Filter::default(), 10)
+        .search_words("alone", WordRule::EveryWord, &Filter::default(), 10)
         .expect("search")[0];
     assert_eq!(
         index.parent_ids(&[lone_id]).expect("parent ids"),

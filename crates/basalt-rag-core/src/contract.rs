@@ -188,15 +188,30 @@ pub struct Counts {
     pub passages: usize,
 }
 
+/// How a word search treats the words of the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordRule {
+    /// A passage must hold every word (`--mode words`).
+    EveryWord,
+    /// A passage must hold at least one word, ranked by relevance (the word side of hybrid).
+    AnyWord,
+}
+
 /// Where the index lives: passages, their vectors, file records and metadata.
 pub trait Store {
     /// Applies one sync's writes in a single transaction: a failure leaves the store as it was.
     fn apply(&mut self, commit: &Commit) -> Result<()>;
     /// Every file record, sorted by path.
     fn files(&self) -> Result<Vec<FileRecord>>;
-    /// Ids of the passages matching the words of `text`, best match first, at most `limit`.
-    /// Empty when the text has no words.
-    fn search_words(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<i64>>;
+    /// Ids of the passages matching the words of `text` under `rule`, best match first, at most
+    /// `limit`. Empty when the text has no words.
+    fn search_words(
+        &self,
+        text: &str,
+        rule: WordRule,
+        filter: &Filter,
+        limit: usize,
+    ) -> Result<Vec<i64>>;
     /// Ids of the passages whose vectors are nearest to `vector`, nearest first, at most `limit`.
     fn search_vector(&self, vector: &[f32], filter: &Filter, limit: usize) -> Result<Vec<i64>>;
     /// The passages with these ids, in the order given.

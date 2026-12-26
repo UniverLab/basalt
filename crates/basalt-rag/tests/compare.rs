@@ -143,6 +143,19 @@ fn a_document_missing_from_one_index_is_refused_then_lowers_ndcg_when_allowed() 
 }
 
 #[test]
+fn the_side_missing_a_document_never_scores_higher_for_it() {
+    let dir = collection(1600);
+    sync_local(dir.path());
+    fs::remove_file(dir.path().join("notes/torno.md")).expect("remove");
+    sync_weak(dir.path());
+    let report = compare_with(dir.path(), Some("weak"), true, None).expect("allowed");
+    let (a, b) = (&report.a.measures, &report.b.measures);
+    assert!(b.recall <= a.recall, "recall {} vs {}", b.recall, a.recall);
+    assert!(b.mrr <= a.mrr, "mrr {} vs {}", b.mrr, a.mrr);
+    assert!(b.ndcg <= a.ndcg, "ndcg {} vs {}", b.ndcg, a.ndcg);
+}
+
+#[test]
 fn max_drop_fails_below_the_drop_and_passes_above_it() {
     let dir = collection(1600);
     sync_local(dir.path());

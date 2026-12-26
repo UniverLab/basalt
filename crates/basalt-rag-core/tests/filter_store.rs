@@ -13,7 +13,7 @@
 )]
 
 use basalt_rag_core::chunk::Passage;
-use basalt_rag_core::contract::Store as _;
+use basalt_rag_core::contract::{Store as _, WordRule};
 use basalt_rag_core::embed::DIMENSIONS;
 use basalt_rag_core::filter::{self, Filter, Value};
 use basalt_rag_core::frontmatter::Field;
@@ -120,7 +120,9 @@ fn files_of(index: &Index, where_text: &str) -> (Vec<String>, Vec<String>) {
     let filter: Filter = filter::parse(where_text).expect("the condition parses");
     let mut vector = vec![0.0_f32; DIMENSIONS];
     vector[0] = 1.0;
-    let words = index.search_words("alpha", &filter, 10).expect("words");
+    let words = index
+        .search_words("alpha", WordRule::EveryWord, &filter, 10)
+        .expect("words");
     let meaning = index.search_vector(&vector, &filter, 10).expect("meaning");
     (names(index, &words), names(index, &meaning))
 }

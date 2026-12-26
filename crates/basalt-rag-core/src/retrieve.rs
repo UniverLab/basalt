@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::chunk::Passage;
-use crate::contract::{Found, Location, Retriever, Store};
+use crate::contract::{Found, Location, Retriever, Store, WordRule};
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::fuse::{rrf, rrf_weighted, RRF_K};
@@ -62,10 +62,17 @@ impl Retriever for HybridRetriever<'_> {
         let pool = self
             .rerank
             .map_or(CANDIDATES, |second| second.candidates.max(CANDIDATES));
+        // Hybrid search reads the words loosely: a passage with some of them is a candidate.
+        // `words` mode keeps the strict form, where a passage must hold every word.
+        let rule = if mode == Mode::Hybrid {
+            WordRule::AnyWord
+        } else {
+            WordRule::EveryWord
+        };
         let words = if mode == Mode::Meaning {
             Vec::new()
         } else {
-            store.search_words(text, filter, pool)?
+            store.search_words(text, rule, filter, pool)?
         };
         let meaning = if mode == Mode::Words {
             Vec::new()
