@@ -12,6 +12,10 @@ jobs:
     runs-on: ubuntu-24.04
     # A Postgres with pgvector, so the coverage run counts the store (tests/pg_live.rs).
     services:
+      qdrant:
+        image: qdrant/qdrant:v1.12.4
+        ports:
+          - 6333:6333
       postgres:
         image: pgvector/pgvector:pg17
         env:
@@ -27,6 +31,7 @@ jobs:
           --health-retries 20
     env:
       BASALT_TEST_PG_URL: postgres://basalt:basalt@localhost:5432/basalt_test
+      BASALT_TEST_QDRANT_URL: http://localhost:6333
       KANI_VERSION: "0.68.0"
       AEL_VERSION: "0.2.0"
       LLVM_COV_VERSION: "0.8.7"

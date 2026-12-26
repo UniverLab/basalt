@@ -45,6 +45,19 @@ fn points_of(answer: &Json) -> Vec<Point> {
         .unwrap_or_default()
 }
 
+/// The hits of a word search that share a word with the query. A real server also returns,
+/// with score zero, points that meet the filter and share none.
+fn matching(hits: &Json) -> Json {
+    let shares_a_word = |hit: &&Json| {
+        hit.get("score")
+            .and_then(Json::as_f64)
+            .is_none_or(|score| score > 0.0)
+    };
+    hits.as_array()
+        .map(|items| items.iter().filter(shares_a_word).cloned().collect())
+        .unwrap_or(Json::Null)
+}
+
 /// A condition that the payload key equals one value.
 fn equals(key: &str, value: &str) -> Json {
     json!({"key": key, "match": {"value": value}})
@@ -296,8 +309,13 @@ impl QdrantStore {
                 "with_payload": true,
             });
             let answer = self.call(Verb::Post, &url, Some(&body), "searching")?;
-            let points = points_of(answer.pointer("/result/points").unwrap_or(&Json::Null));
-            let fetched = points.len();
+            let found = answer.pointer("/result/points").unwrap_or(&Json::Null);
+            let fetched = found.as_array().map_or(0, Vec::len);
+            let points = if using == "words" {
+                points_of(&matching(found))
+            } else {
+                points_of(found)
+            };
             let kept = keep(&points, &current, filter, limit);
             if kept.len() >= limit || fetched < want {
                 return Ok(kept);
