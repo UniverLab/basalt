@@ -56,7 +56,7 @@ pub fn refresh_in(
     let state = state_dir(root, env);
     let config = config::load_env(root, env)?;
     // A Postgres collection has no index file: its store is the index.
-    if no_sync || (config.store.pgvector.is_none() && !index_file(&state).is_file()) {
+    if no_sync || (!config.store.is_shared() && !index_file(&state).is_file()) {
         return Ok(Freshness::default());
     }
     let pending = pending_in(root, env)?;

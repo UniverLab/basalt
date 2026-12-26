@@ -205,6 +205,7 @@ fn build_and_score(
     config.store = config::Store {
         kind: "sqlite".to_owned(),
         pgvector: None,
+        qdrant: None,
     };
     sync_into(
         Target {

@@ -39,12 +39,7 @@ fn index_states(root: &Path) -> Result<Vec<(Option<String>, PathBuf)>> {
     let mut found = Vec::new();
     for (env, state) in states {
         let sqlite = index_file(&state).is_file();
-        if sqlite
-            || config::load_env(root, env.as_deref())?
-                .store
-                .pgvector
-                .is_some()
-        {
+        if sqlite || config::load_env(root, env.as_deref())?.store.is_shared() {
             found.push((env, state));
         }
     }
@@ -59,7 +54,7 @@ fn store_of(
     state: &Path,
     settings: &config::Config,
 ) -> Result<Box<dyn crate::contract::Store>> {
-    if settings.store.pgvector.is_some() {
+    if settings.store.is_shared() {
         let key = pipeline::collection_key(root, &settings.store, env);
         pipeline::open_existing_store(&settings.store, &key, state)
     } else {

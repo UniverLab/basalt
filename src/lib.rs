@@ -46,6 +46,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod preview;
 pub mod progress;
+pub mod qdrant;
 pub mod query;
 pub mod registry;
 pub mod remote;

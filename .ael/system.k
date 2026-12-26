@@ -188,3 +188,33 @@ ael.Component("pgstore") {
 impl.Bind(ref.component("pgstore")) {
     owns = [impl.glob("src/pgstore.rs"), impl.glob("src/pgstore/**")]
 }
+
+ael.Component("qdrant") {
+    parent = ref.component("basalt")
+    title = "Qdrant store"
+    statement = "The Qdrant implementation of the Store contract (`[store] type = \"qdrant\"`): points, payloads, filters and the HTTP requests. It sends requests through the Transport trait it owns; the HTTP client that implements it lives in the model component. Reaches the rest of the library through the contract only."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "The Qdrant store is a third implementation of the Store contract; it never uses the SQLite index."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "The store holds vectors; it never runs the embedding model."
+        }
+        ael.Forbid(ref.component("parser")) {
+            reason = "The store receives parsed passages; it never parses files."
+        }
+        ael.Forbid(ref.component("source")) {
+            reason = "The store never lists or reads the folder."
+        }
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "The Qdrant store and the Postgres store are separate implementations of the contract."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("qdrant")) {
+    owns = [impl.glob("src/qdrant/**")]
+}

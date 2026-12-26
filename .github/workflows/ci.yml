@@ -15,10 +15,20 @@ jobs:
       use-nextest: true
 
   live-stores:
-    # The Store contract against a real Postgres with pgvector (tests/pg_live.rs). The default
+    # The Store contract against a real Postgres with pgvector (tests/pg_live.rs) and a real Qdrant
+    # (tests/qdrant_live.rs). The default
     # test run needs no server; this job turns the feature on and starts one.
     runs-on: ubuntu-latest
     services:
+      qdrant:
+        image: qdrant/qdrant:v1.12.4
+        ports:
+          - 6333:6333
+        options: >-
+          --health-cmd "bash -c ':> /dev/tcp/127.0.0.1/6333'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
       postgres:
         image: pgvector/pgvector:pg17
         env:
@@ -34,9 +44,11 @@ jobs:
           --health-retries 20
     env:
       BASALT_TEST_PG_URL: postgres://basalt:basalt@localhost:5432/basalt_test
+      BASALT_TEST_QDRANT_URL: http://localhost:6333
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --features live-stores --test pg_live
+      - run: cargo test --locked --features live-stores --test qdrant_live

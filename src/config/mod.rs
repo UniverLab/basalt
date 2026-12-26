@@ -23,7 +23,7 @@ pub const CONFIG_FILE: &str = "basalt.toml";
 
 /// Values a `type` or `provider` key accepts in this version.
 pub const SOURCE_TYPES: &[&str] = &["local", "s3", "azblob", "gdrive"];
-pub const STORE_TYPES: &[&str] = &["sqlite", "pgvector"];
+pub const STORE_TYPES: &[&str] = &["sqlite", "pgvector", "qdrant"];
 /// Values `[store] index` accepts: a full scan, or an HNSW graph (Postgres only).
 pub const INDEXES: &[&str] = &["exact", "hnsw"];
 pub const PROVIDERS: &[&str] = &["onnx", "openai", "ollama"];
@@ -71,10 +71,13 @@ pub const TEMPLATE: &str = "\
 # price_per_million_tokens = 0.02  # optional: sync shows the estimated cost in US dollars
 
 [store]
-# type = \"sqlite\"                 # where the index is kept: sqlite, or pgvector (Postgres)
+# type = \"sqlite\"                 # where the index is kept: sqlite, pgvector (Postgres) or qdrant
+# url = \"http://localhost:6333\"    # qdrant only: address of the server; http only for this machine
+# api_key_env = \"BASALT_QDRANT_KEY\" # qdrant only: name of the variable holding the API key
 # url_env = \"BASALT_PG_URL\"       # pgvector only: name of the variable holding the address
 # schema = \"basalt\"              # pgvector only: schema of the tables; letters, digits, _
 # collection = \"notes@prod\"      # pgvector only: key of this collection; default name@env
+# collection = \"notes\"           # qdrant only: name of the Qdrant collection
 # index = \"exact\"                # pgvector only: exact or hnsw
 
 [retrieve]
@@ -257,6 +260,30 @@ pub struct Store {
     /// The Postgres settings; present only when `kind` is `pgvector`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pgvector: Option<Pgvector>,
+    /// The Qdrant settings; present only when `kind` is `qdrant`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qdrant: Option<Qdrant>,
+}
+
+impl Store {
+    /// Whether the index lives on a server that other machines can reach (Postgres, Qdrant), as
+    /// opposed to a SQLite file in the state folder.
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        self.kind != "sqlite"
+    }
+}
+
+/// `[store]` for `type = "qdrant"`. The API key is never here: `api_key_env` names the variable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Qdrant {
+    /// Address of the server, as written: `https`, or `http` for this machine only.
+    pub url: String,
+    /// Name of the Qdrant collection that holds the points.
+    pub collection: String,
+    /// Name of the environment variable that holds the API key, when the server asks for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
 }
 
 /// `[store]` for `type = "pgvector"`. Names only: the address itself is read from the
@@ -333,6 +360,7 @@ impl Default for Config {
             store: Store {
                 kind: "sqlite".to_owned(),
                 pgvector: None,
+                qdrant: None,
             },
             retrieve: Retrieve {
                 mode: "hybrid".to_owned(),

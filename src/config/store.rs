@@ -1,22 +1,18 @@
-//! `[store]` of `basalt.toml`: the backend (`sqlite` or `pgvector`), and for Postgres the name of
-//! the variable that holds the address, the schema, the collection key and the index kind. The
-//! address itself is never read from the file.
+//! `[store]` of `basalt.toml`: the backend (`sqlite`, `pgvector` or `qdrant`), and for Postgres
+//! the name of the variable that holds the address, the schema, the collection key and the index
+//! kind; for Qdrant the URL, the collection and the name of the variable that holds the API key.
+//! The address and the key themselves are never read from the file.
 
 use std::path::Path;
 
 use toml::Table;
 
 use super::read::{check_keys, choice, fail, text, valid_variable_name, wrong};
-use super::{Pgvector, Store, INDEXES, STORE_TYPES};
+use super::{Pgvector, Qdrant, Store, INDEXES, STORE_TYPES};
 use crate::error::Result;
+use crate::qdrant::url::check_url;
 
 pub(super) fn store(path: &Path, table: &Table, type_required: bool) -> Result<Store> {
-    check_keys(
-        path,
-        "[store]",
-        table,
-        &["type", "url_env", "schema", "collection", "index"],
-    )?;
     let kind = choice(
         path,
         "store",
@@ -25,6 +21,26 @@ pub(super) fn store(path: &Path, table: &Table, type_required: bool) -> Result<S
         STORE_TYPES,
         type_required,
         "sqlite",
+    )?;
+    if kind == "qdrant" {
+        check_keys(
+            path,
+            "[store]",
+            table,
+            &["type", "url", "collection", "api_key_env"],
+        )?;
+        let qdrant = qdrant(path, table)?;
+        return Ok(Store {
+            kind,
+            pgvector: None,
+            qdrant: Some(qdrant),
+        });
+    }
+    check_keys(
+        path,
+        "[store]",
+        table,
+        &["type", "url_env", "schema", "collection", "index"],
     )?;
     if kind != "pgvector" {
         return match PGVECTOR_KEYS.iter().find(|key| table.contains_key(**key)) {
@@ -35,6 +51,7 @@ pub(super) fn store(path: &Path, table: &Table, type_required: bool) -> Result<S
             None => Ok(Store {
                 kind,
                 pgvector: None,
+                qdrant: None,
             }),
         };
     }
@@ -42,11 +59,39 @@ pub(super) fn store(path: &Path, table: &Table, type_required: bool) -> Result<S
     Ok(Store {
         kind,
         pgvector: Some(pgvector),
+        qdrant: None,
     })
 }
 
 /// The keys that only `type = "pgvector"` accepts.
 const PGVECTOR_KEYS: &[&str] = &["url_env", "schema", "collection", "index"];
+
+/// The Qdrant settings of `[store]`: the URL (checked by [`check_url`]), the collection name and
+/// the name of the variable that holds the API key, when there is one.
+fn qdrant(path: &Path, table: &Table) -> Result<Qdrant> {
+    let url = text(path, "store", table, "url")?
+        .ok_or_else(|| fail(path, "[store] url is required for type = \"qdrant\""))?;
+    check_url(&url).map_err(|message| fail(path, format!("[store] url {message}")))?;
+    let collection = text(path, "store", table, "collection")?
+        .ok_or_else(|| fail(path, "[store] collection is required for type = \"qdrant\""))?;
+    if collection.is_empty() {
+        return Err(wrong(path, "store", "collection", "a name, not empty"));
+    }
+    let api_key_env = text(path, "store", table, "api_key_env")?;
+    if let Some(name) = &api_key_env {
+        if !valid_variable_name(name) {
+            return Err(fail(
+                path,
+                "[store] api_key_env must name an environment variable, not the key itself",
+            ));
+        }
+    }
+    Ok(Qdrant {
+        url,
+        collection,
+        api_key_env,
+    })
+}
 
 /// The Postgres settings of `[store]`: the variable name, the schema, the collection key and
 /// the index kind. Only the variable's name is kept.
@@ -167,9 +212,43 @@ mod tests {
     }
 
     #[test]
+    fn qdrant_reads_the_url_collection_and_key_variable() {
+        let store = store_of(
+            "[store]\ntype = \"qdrant\"\nurl = \"http://localhost:6333\"\ncollection = \"notes\"\napi_key_env = \"BASALT_QDRANT_KEY\"\n",
+        )
+        .expect("accepted");
+        assert_eq!(store.kind, "qdrant");
+        let qdrant = store.qdrant.expect("qdrant settings");
+        assert_eq!(qdrant.url, "http://localhost:6333");
+        assert_eq!(qdrant.collection, "notes");
+        assert_eq!(qdrant.api_key_env.as_deref(), Some("BASALT_QDRANT_KEY"));
+    }
+
+    #[test]
+    fn qdrant_refuses_a_plain_remote_address_and_a_key_in_the_file() {
+        let remote = refused("[store]\ntype = \"qdrant\"\nurl = \"http://db.example.com:6333\"\ncollection = \"n\"\n");
+        assert!(remote.contains("url"), "{remote}");
+        assert!(!remote.contains("db.example.com"), "{remote}");
+        let key = refused("[store]\ntype = \"qdrant\"\nurl = \"https://db.example.com\"\ncollection = \"n\"\napi_key = \"x\"\n");
+        assert!(key.contains("secret"), "{key}");
+        let named = refused("[store]\ntype = \"qdrant\"\nurl = \"https://db.example.com\"\ncollection = \"n\"\napi_key_env = \"sk-live-123\"\n");
+        assert!(named.contains("api_key_env"), "{named}");
+        assert!(!named.contains("sk-live-123"), "{named}");
+    }
+
+    #[test]
+    fn pgvector_keys_are_refused_for_qdrant_and_qdrant_keys_for_sqlite() {
+        let mixed = refused("[store]\ntype = \"qdrant\"\nurl = \"http://127.0.0.1:6333\"\ncollection = \"n\"\nurl_env = \"PG\"\n");
+        assert!(mixed.contains("url_env"), "{mixed}");
+        let sqlite = refused("[store]\nurl = \"http://127.0.0.1:6333\"\n");
+        assert!(sqlite.contains("url"), "{sqlite}");
+    }
+
+    #[test]
     fn a_sqlite_store_has_no_postgres_settings() {
         let store = store_of("[store]\ntype = \"sqlite\"\n").expect("accepted");
         assert_eq!(store.kind, "sqlite");
         assert_eq!(store.pgvector, None);
+        assert_eq!(store.qdrant, None);
     }
 }

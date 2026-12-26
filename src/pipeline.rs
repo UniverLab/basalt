@@ -8,13 +8,14 @@ use crate::chunk::Splitter;
 use crate::commands::Commands;
 use crate::config;
 use crate::contract::{Chunker, Listing, Parser, Retriever, Source, Store, MODEL_KEY};
-use crate::embed::fetch::{self, HttpFetcher, MODEL, TOKENIZER};
+use crate::embed::fetch::{self, HttpFetcher, JsonClient, MODEL, TOKENIZER};
 use crate::embed::{self, Embedder};
 use crate::error::{Error, Result};
 use crate::index::Index;
 use crate::parse::Documents;
 pub use crate::pdf::child::PdfRunner;
 use crate::pgstore::PgStore;
+use crate::qdrant::QdrantStore;
 use crate::remote::{process_env, RemoteSource};
 use crate::retrieve::{HybridRetriever, Second};
 use crate::scan::LocalFolder;
@@ -215,6 +216,11 @@ pub fn open_for_sync_store(
     state: &Path,
     dims: usize,
 ) -> Result<(Box<dyn Store>, bool)> {
+    if let Some(qd) = &store.qdrant {
+        let mut qdrant = connect_qdrant(qd, collection)?;
+        qdrant.prepare(dims)?;
+        return Ok((Box::new(qdrant), false));
+    }
     let Some(pg) = &store.pgvector else {
         return open_for_sync_sized(state, dims);
     };
@@ -231,6 +237,9 @@ pub fn open_existing_store(
     collection: &str,
     state: &Path,
 ) -> Result<Box<dyn Store>> {
+    if let Some(qd) = &store.qdrant {
+        return Ok(Box::new(connect_qdrant(qd, collection)?));
+    }
     match &store.pgvector {
         None => open_existing(state),
         Some(pg) => Ok(Box::new(connect_pgvector(pg, collection)?)),
@@ -249,6 +258,27 @@ fn connect_pgvector(pg: &config::Pgvector, collection: &str) -> Result<PgStore> 
     PgStore::connect(&url, &pg.schema, collection, &pg.index)
 }
 
+/// Opens the Qdrant store: the address and the collection name `[store]` gives, and the API key
+/// the variable `api_key_env` names, when one is set. A missing variable is an error that names it.
+fn connect_qdrant(qd: &config::Qdrant, collection: &str) -> Result<QdrantStore> {
+    let key = match &qd.api_key_env {
+        None => None,
+        Some(name) => Some(std::env::var(name).map_err(|_| Error::Store {
+            message: format!(
+                "the environment variable {name} is not set; it must hold the Qdrant API key"
+            ),
+        })?),
+    };
+    let transport = JsonClient::new(std::time::Duration::from_secs(60))?;
+    Ok(QdrantStore::new(
+        Box::new(transport),
+        &qd.url,
+        &qd.collection,
+        key,
+        collection,
+    ))
+}
+
 /// The embedding model recorded when the collection's store was last built, if any.
 pub fn stored_model(store: &dyn Store) -> Result<Option<String>> {
     store.meta_get(MODEL_KEY)
@@ -264,6 +294,7 @@ mod tests {
     fn pgvector(collection: Option<&str>) -> config::Store {
         config::Store {
             kind: "pgvector".to_owned(),
+            qdrant: None,
             pgvector: Some(Pgvector {
                 url_env: UNSET.to_owned(),
                 schema: "basalt".to_owned(),

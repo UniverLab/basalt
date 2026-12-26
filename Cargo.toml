@@ -30,6 +30,8 @@ flate2 = "1"
 tar = "0.4"
 dirs = "6"
 lopdf = { version = "0.45", default-features = false }
+# Qdrant store (`[store] type = "qdrant"`): the server address is checked as a URL.
+url = "2.5"
 # Postgres store (`[store] type = "pgvector"`): synchronous client, TLS through the rustls the
 # HTTP client already uses.
 postgres = "0.19"

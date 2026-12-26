@@ -149,7 +149,7 @@ pub(super) fn check_keys(
     allowed: &[&str],
 ) -> Result<()> {
     for key in table.keys() {
-        if SECRET_KEYS.contains(&key.as_str()) {
+        if SECRET_KEYS.contains(&key.as_str()) && !allowed.contains(&key.as_str()) {
             return Err(fail(path, format!(
                 "{key} in {section} would hold a secret; a secret is never written in the file. Name the environment variable that holds it in [embed] as {key}_env instead"
             )));

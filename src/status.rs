@@ -243,7 +243,7 @@ pub fn status_in(root: &Path, env: Option<&str>, home: &Path) -> Report {
         Ok(config) => {
             report.model = config.embed.model.clone();
             check_model_supported(&config, &mut report);
-            if config.store.pgvector.is_some() {
+            if config.store.is_shared() {
                 check_store(root, env, &config, &mut report);
             } else {
                 check_index(root, env, &config, &mut report);

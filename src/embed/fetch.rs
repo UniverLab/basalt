@@ -231,6 +231,19 @@ pub enum PostError {
     Failed(String),
 }
 
+/// Lets the Qdrant store send its requests through the JSON client; the key goes in a header.
+impl crate::qdrant::Transport for JsonClient {
+    fn send(
+        &self,
+        verb: crate::qdrant::Verb,
+        url: &str,
+        api_key: Option<&str>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value)> {
+        self.request(verb, url, api_key, body)
+    }
+}
+
 /// The client of the JSON requests the remote embedding services take.
 pub struct JsonClient(reqwest::blocking::Client);
 
@@ -244,6 +257,45 @@ impl JsonClient {
             .map_err(|err| Error::Network {
                 message: err.to_string(),
             })
+    }
+
+    /// Sends one JSON request of any verb. `api_key` goes in the `api-key` header. The error
+    /// names the failure, never the key.
+    pub fn request(
+        &self,
+        verb: crate::qdrant::Verb,
+        url: &str,
+        api_key: Option<&str>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value)> {
+        use crate::qdrant::Verb;
+        let method = match verb {
+            Verb::Get => reqwest::Method::GET,
+            Verb::Put => reqwest::Method::PUT,
+            Verb::Post => reqwest::Method::POST,
+            Verb::Delete => reqwest::Method::DELETE,
+        };
+        let mut request = self.0.request(method, url);
+        if let Some(key) = api_key {
+            request = request.header("api-key", key);
+        }
+        if let Some(body) = body {
+            let bytes = serde_json::to_vec(body).map_err(|err| Error::Internal(err.to_string()))?;
+            request = request.header(CONTENT_TYPE, "application/json").body(bytes);
+        }
+        let response = request.send().map_err(|err| Error::Store {
+            message: format!("the Qdrant server did not answer: {}", err.without_url()),
+        })?;
+        let status = response.status().as_u16();
+        let text = response.text().map_err(|err| Error::Store {
+            message: format!("the Qdrant answer could not be read: {}", err.without_url()),
+        })?;
+        let value = if text.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+        };
+        Ok((status, value))
     }
 
     /// Sends `payload` as JSON to `url`, with `bearer` as the authorization when it is given.

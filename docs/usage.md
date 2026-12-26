@@ -276,6 +276,27 @@ index = "exact"             # optional: exact (default) or hnsw
 - `status` shows the connection, the version of the `vector` extension and the size of this collection's rows in the tables, without indexes. Other collections of the same schema are not counted.
 - `status` runs the same checks on the Postgres store as on the SQLite index, and before the first sync it says there is no index yet. The time of the last sync is not tracked for Postgres yet, so `status` shows `never`.
 
+## Qdrant
+
+A collection can keep its index in a Qdrant server. Only the store changes; the folder and the commands stay the same:
+
+```toml
+[store]
+type = "qdrant"
+url = "https://qdrant.example.com:6333"   # http is accepted only for this machine
+collection = "notes"                      # the Qdrant collection that holds the points
+api_key_env = "BASALT_QDRANT_KEY"         # optional: the variable that holds the API key
+```
+
+- The key is never written in `basalt.toml`. Set the variable, for example `export BASALT_QDRANT_KEY=...`. A missing variable is an error that names it, and no key appears in output, errors or `--json`.
+- `http` is accepted only for `localhost`, an address in 127.0.0.0/8 or `::1`. An address with a user name or password is refused: the key goes in `api_key_env`.
+- The first `sync` creates the Qdrant collection with a dense vector (the size of the embedding model, cosine distance) and a sparse vector for words. A collection that exists with another size or distance is refused and left unchanged.
+- Several folders can share one Qdrant collection: each has its own key on the points, as with Postgres (`collection` above is the Qdrant collection, not the key).
+- Search by meaning is the same as with SQLite. Search by words uses sparse term vectors weighted by the server's inverse document frequency, so its results are not promised to be identical to SQLite's.
+- Replacing a file writes its new passages first, then its file marker, then removes the old passages. A search never returns old and new passages together, and an interrupted replacement is finished by the next `sync`.
+- Qdrant has no lock: only one machine may `sync` a collection at a time. The local lock covers one machine only.
+- `status` shows the connection, the server version and the number of passages.
+
 ## Status
 
 When search does not give what you expect, `status` explains why:
@@ -459,7 +480,7 @@ model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vec
 # price_per_million_tokens = 0.02  # optional: the cost in US dollars that sync and sync --dry-run estimate
 
 [store]
-type = "sqlite"               # sqlite (this folder's index) or pgvector (Postgres, see Postgres below)
+type = "sqlite"               # sqlite (this folder's index), pgvector (Postgres, see Postgres below) or qdrant (see Qdrant below)
 # url_env = "BASALT_PG_URL"   # pgvector only: the variable that holds the connection address
 # schema = "basalt"           # pgvector only: letters, digits and _
 # collection = "notes"        # pgvector only: the key of this collection in the shared tables
