@@ -20,7 +20,8 @@ use super::fetch::{self, Asset};
 use crate::error::Result;
 use crate::Progress;
 
-#[cfg(target_os = "linux")]
+// One official build per processor: a library of the wrong one cannot be loaded.
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const ARCHIVE: Asset = Asset {
     name: "onnxruntime-linux-x64-1.24.2.tgz",
     url: "https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-x64-1.24.2.tgz",
@@ -28,6 +29,18 @@ const ARCHIVE: Asset = Asset {
     bytes: 8_123_282,
     sha256: "43725474ba5663642e17684717946693850e2005efbd724ac72da278fead25e6",
 };
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const ARCHIVE: Asset = Asset {
+    name: "onnxruntime-linux-aarch64-1.24.2.tgz",
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-aarch64-1.24.2.tgz",
+    file: "onnxruntime-linux-aarch64-1.24.2.tgz",
+    bytes: 7_135_756,
+    sha256: "6715b3d19965a2a6981e78ed4ba24f17a8c30d2d26420dbed10aac7ceca0085e",
+};
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+const SO_SHA256: &str = "ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const SO_SHA256: &str = "e18fe095919d8613ead3a31ff78212bde4fad929418a9b48f49d61c829ed5c82";
 
 /// The shared object inside the archive; the other `libonnxruntime.so*` entries are symlinks to it.
 #[cfg(target_os = "linux")]
@@ -39,7 +52,7 @@ const SO: Asset = Asset {
     url: ARCHIVE.url,
     file: "libonnxruntime.so",
     bytes: 0,
-    sha256: "ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad",
+    sha256: SO_SHA256,
 };
 
 /// Directory for the ONNX Runtime files, under the Basalt home.
