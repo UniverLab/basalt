@@ -8,13 +8,15 @@
 
 #[cfg(target_os = "linux")]
 use std::fs;
+use std::path::Path;
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
 
+use super::fetch::Fetcher;
 #[cfg(target_os = "linux")]
-use super::fetch::{self, Asset, Fetcher};
+use super::fetch::{self, Asset};
 use crate::error::Result;
 use crate::Progress;
 

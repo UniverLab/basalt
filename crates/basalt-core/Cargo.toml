@@ -46,7 +46,7 @@ opendal = { version = "0.60", default-features = false, features = ["http-transp
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-24"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "api-24"] }
 
 [features]
 # Remote sources, off by default: each is one cloud service (`[source] type`).
