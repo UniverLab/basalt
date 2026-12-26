@@ -6,7 +6,14 @@
 
 pub mod child;
 pub mod clean;
+mod content_filter;
 pub mod extract;
+mod strip;
+#[cfg(test)]
+mod strip_tests;
+mod tokens;
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +29,13 @@ pub enum PdfText {
 }
 
 /// Reads the text of every page of a PDF held in memory. The error is the reason the file
-/// cannot be read.
+/// cannot be read. The drawing instructions are dropped before either reader runs.
 pub fn pages_of(bytes: &[u8]) -> Result<PdfText, String> {
+    pages_with(bytes, true)
+}
+
+/// [`pages_of`], with the content filter on or off. Off is the reference the tests compare to.
+fn pages_with(bytes: &[u8], filter: bool) -> Result<PdfText, String> {
     let doc = match lopdf::Document::load_mem(bytes) {
         Ok(doc) => doc,
         Err(lopdf::Error::Decryption(_) | lopdf::Error::Unimplemented(_)) => {
@@ -34,6 +46,11 @@ pub fn pages_of(bytes: &[u8]) -> Result<PdfText, String> {
     if doc.is_encrypted() {
         return Ok(PdfText::Encrypted);
     }
+    let (read_bytes, doc) = if filter {
+        strip::filtered_document(bytes, doc).map_err(|err| format!("unreadable: {err}"))?
+    } else {
+        (Cow::Borrowed(bytes), doc)
+    };
     // A page whose text cannot be decoded counts as blank; the other pages still index.
     let lopdf_pages: Vec<String> = doc
         .get_pages()
@@ -42,6 +59,11 @@ pub fn pages_of(bytes: &[u8]) -> Result<PdfText, String> {
         .collect();
     // Every page is given, blank ones too: OCR needs to know which pages to read.
     let expected = lopdf_pages.len();
-    let pages = extract::choose_pages(bytes, expected, extract::positioned_pages, lopdf_pages);
+    let pages = extract::choose_pages(
+        &read_bytes,
+        expected,
+        extract::positioned_pages,
+        lopdf_pages,
+    );
     Ok(PdfText::Pages(pages))
 }

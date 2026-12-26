@@ -15,9 +15,10 @@ use crate::scan::{self, Kind};
 /// such a file changes, so the parsed text cached under the old version is not used.
 pub const PARSE_VERSION_TEXT: u32 = 2;
 
-/// Version of the PDF output; raised the same way as [`PARSE_VERSION_TEXT`]. Version 3 reads
-/// spaces from glyph positions. Version 2 adds OCR of the pages with no text.
-pub const PARSE_VERSION_PDF: u32 = 3;
+/// Version of the PDF output; raised the same way as [`PARSE_VERSION_TEXT`]. Version 4 drops
+/// the drawing instructions before the text is read. Version 3 reads spaces from glyph
+/// positions. Version 2 adds OCR of the pages with no text.
+pub const PARSE_VERSION_PDF: u32 = 4;
 
 /// Why a PDF with no text layer is not indexed.
 const SCANNED: &str = "scanned: no text layer";
