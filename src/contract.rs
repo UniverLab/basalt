@@ -210,6 +210,15 @@ pub trait Store {
     fn field_exists(&self, name: &str) -> Result<bool>;
     /// How many files have a YAML block that could not be read.
     fn unreadable_count(&self) -> Result<usize>;
+    /// What `status` shows about the store itself, as (label, value) pairs: the connection, the
+    /// server's extension version, the size of the tables. Empty for a store with nothing to show.
+    fn report(&self) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+    /// Whether the store's tables exist yet: false before the first sync of a shared store.
+    fn prepared(&self) -> Result<bool> {
+        Ok(true)
+    }
 }
 
 /// One field of the collection, as `collections` lists it: its kind, and up to ten of its

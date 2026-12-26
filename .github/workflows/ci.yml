@@ -13,3 +13,30 @@ jobs:
       # Cargo.toml sets `publish = false`, so `cargo publish --dry-run` would refuse it.
       publish-check: false
       use-nextest: true
+
+  live-stores:
+    # The Store contract against a real Postgres with pgvector (tests/pg_live.rs). The default
+    # test run needs no server; this job turns the feature on and starts one.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: basalt
+          POSTGRES_PASSWORD: basalt
+          POSTGRES_DB: basalt_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U basalt -d basalt_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      BASALT_TEST_PG_URL: postgres://basalt:basalt@localhost:5432/basalt_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --features live-stores --test pg_live

@@ -15,6 +15,7 @@ use crate::collections::{self, Row};
 use crate::embed::EmbedderSource;
 use crate::error::{Error, Result};
 use crate::multi;
+use crate::pipeline;
 use crate::progress::ProgressPrinter;
 use crate::query::Mode;
 use crate::registry::{self, Registry};
@@ -75,10 +76,10 @@ fn row_json(row: &Row, now: SystemTime) -> Value {
 /// The fields of a collection's documents, each with up to ten values; empty when its index
 /// cannot be read.
 fn fields_json(folder: &Path) -> Value {
-    let Ok(index) = crate::index::Index::open_read_only(folder) else {
+    let Ok(store) = pipeline::open_collection_store(folder, None) else {
         return json!([]);
     };
-    let Ok(summary) = index.fields_summary() else {
+    let Ok(summary) = store.fields_summary() else {
         return json!([]);
     };
     Value::Array(

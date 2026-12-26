@@ -6,11 +6,11 @@ use serde_json::{json, Value};
 
 use crate::cache::{self, Cache, Lookup, QUERY};
 use crate::config;
+use crate::contract::Store;
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::filter::{Field, Filter};
 use crate::index::sha256_hex;
-use crate::init::state_dir;
 use crate::pipeline;
 use crate::rerank::{self, Reranker};
 use crate::retrieve::Second;
@@ -84,15 +84,15 @@ pub fn query_with(
     limit: usize,
     models: Models<'_>,
 ) -> Result<Vec<Hit>> {
-    let state = state_dir(root, env);
     let config = config::load_env(root, env)?;
+    let store = pipeline::open_collection_store(root, env)?;
     let ask = Ask {
         text,
         mode,
         filter,
         limit,
     };
-    query_at(root, &state, &config, ask, models)
+    query_at(root, store.as_ref(), &config, ask, models)
 }
 
 /// What a search asks for: the text, the mode, the condition and how many results.
@@ -104,11 +104,11 @@ pub struct Ask<'a> {
     pub limit: usize,
 }
 
-/// Like [`query_with`], over the index in `state` and with the settings `config` (the matrix
-/// of `eval --matrix` searches its temporary indexes this way).
+/// Like [`query_with`], over the open `store` and with the settings `config` (the matrix of
+/// `eval --matrix` searches its temporary indexes this way).
 pub fn query_at(
     root: &Path,
-    state: &Path,
+    store: &dyn Store,
     config: &config::Config,
     ask: Ask<'_>,
     models: Models<'_>,
@@ -122,12 +122,11 @@ pub fn query_at(
     if match_expression(text).is_none() {
         return Err(Error::EmptyQuery);
     }
-    let store = pipeline::open_existing(state)?;
     let Models { embedder, reranker } = models;
     let vector = if mode == Mode::Words {
         None
     } else {
-        verify_model_in(&config.embed, state)?;
+        verify_model_in(&config.embed, store)?;
         let embedder = embedder.ok_or_else(|| {
             Error::Model("this search needs the embedding model, which was not loaded".to_owned())
         })?;
@@ -140,7 +139,7 @@ pub fn query_at(
             candidates: config.retrieve.rerank_candidates,
         });
     pipeline::retriever_with(config.retrieve.alpha, second).retrieve(
-        store.as_ref(),
+        store,
         text,
         vector.as_deref(),
         mode,
@@ -163,7 +162,7 @@ pub fn missing_fields(root: &Path, env: Option<&str>, filter: &Filter) -> Result
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let store = pipeline::open_existing(&state_dir(root, env))?;
+    let store = pipeline::open_collection_store(root, env)?;
     let mut missing: Vec<String> = Vec::new();
     for name in names {
         if !store.field_exists(name)? && !missing.iter().any(|known| known == name) {
@@ -213,13 +212,16 @@ fn cached_question(root: &Path, key: &str, dimensions: usize) -> Option<Vec<f32>
 
 /// Fails with `ModelMismatch` when the index was not built with the model `basalt.toml` names.
 pub fn verify_model(root: &Path) -> Result<()> {
-    verify_model_in(&config::load(root)?.embed, &state_dir(root, None))
+    verify_model_in(
+        &config::load(root)?.embed,
+        pipeline::open_collection_store(root, None)?.as_ref(),
+    )
 }
 
 /// Like [`verify_model`], for the index in `state`, with the `[embed]` section `embed`.
-pub fn verify_model_in(embed: &config::Embed, state: &Path) -> Result<()> {
+pub fn verify_model_in(embed: &config::Embed, store: &dyn Store) -> Result<()> {
     let configured = embed.model.clone();
-    let stored = pipeline::stored_model(state)?;
+    let stored = pipeline::stored_model(store)?;
     if stored.as_deref() == Some(configured.as_str()) {
         Ok(())
     } else {

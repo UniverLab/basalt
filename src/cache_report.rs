@@ -16,7 +16,7 @@ use crate::init::{state_dir, INDEX_DIR};
 use crate::pipeline;
 
 /// The state folders that hold an index of the collection: the base one, then one per
-/// environment that has an index.
+/// environment. An index is a SQLite file in the folder, or the store `[store]` names.
 fn index_states(root: &Path) -> Result<Vec<(Option<String>, PathBuf)>> {
     let base = root.join(INDEX_DIR);
     let mut states = vec![(None, state_dir(root, None))];
@@ -36,10 +36,35 @@ fn index_states(root: &Path) -> Result<Vec<(Option<String>, PathBuf)>> {
             states.push((Some(name.clone()), state_dir(root, Some(&name))));
         }
     }
-    Ok(states
-        .into_iter()
-        .filter(|(_, state)| index_file(state).is_file())
-        .collect())
+    let mut found = Vec::new();
+    for (env, state) in states {
+        let sqlite = index_file(&state).is_file();
+        if sqlite
+            || config::load_env(root, env.as_deref())?
+                .store
+                .pgvector
+                .is_some()
+        {
+            found.push((env, state));
+        }
+    }
+    Ok(found)
+}
+
+/// The store an index state is read from: the shared store when `[store]` names one, else the
+/// SQLite file of the state folder.
+fn store_of(
+    root: &Path,
+    env: Option<&str>,
+    state: &Path,
+    settings: &config::Config,
+) -> Result<Box<dyn crate::contract::Store>> {
+    if settings.store.pgvector.is_some() {
+        let key = pipeline::collection_key(root, &settings.store, env);
+        pipeline::open_existing_store(&settings.store, &key, state)
+    } else {
+        pipeline::open_read_only(state)
+    }
 }
 
 /// The `(stage, key)` pairs that the indexes of the collection use.
@@ -48,8 +73,8 @@ pub fn kept_entries(root: &Path) -> Result<HashSet<(String, String)>> {
     let parser = pipeline::parser(root, &runner);
     let mut keep = HashSet::new();
     for (env, state) in index_states(root)? {
-        let store = pipeline::open_read_only(&state)?;
         let settings = config::load_env(root, env.as_deref())?;
+        let store = store_of(root, env.as_deref(), &state, &settings)?;
         for record in store.files()? {
             if record.skipped.is_none() && !record.sha256.is_empty() {
                 let version = parser.version(&record.path);

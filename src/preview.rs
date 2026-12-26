@@ -59,8 +59,8 @@ pub enum Tokens {
 pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
     let config = config::load_env(root, env)?;
     let state = state_dir(root, env);
-    let store = if index_file(&state).is_file() {
-        Some(pipeline::open_read_only(&state)?)
+    let store = if index_file(&state).is_file() || config.store.pgvector.is_some() {
+        Some(pipeline::open_collection_store(root, env)?)
     } else {
         None
     };

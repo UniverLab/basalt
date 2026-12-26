@@ -253,6 +253,29 @@ result = RapidOCR()(page.render(scale=200 / 72).to_numpy())
 print("\n".join(result.txts or []))
 ```
 
+## Postgres
+
+A collection can keep its index in Postgres, so a team searches the same collection. Only the store changes; the folder and the commands stay the same:
+
+```toml
+[store]
+type = "pgvector"
+url_env = "BASALT_PG_URL"   # the name of the variable that holds the connection address
+schema = "basalt"           # optional: letters, digits and _ only
+index = "exact"             # optional: exact (default) or hnsw
+```
+
+- The address is never written in `basalt.toml`. Set the variable, for example `export BASALT_PG_URL=postgres://user:password@host:5432/db`. A missing variable is an error that names it.
+- Several collections can share one database and schema without mixing: each is keyed by `collection`. Without it, the key is the name the folder is registered under (see [Collections](#collections)), or the folder's name when it is not registered. With `--env prod` the default key gets `@prod` added (`notes@prod`), so two environments of one folder do not share rows. Set `collection` yourself to pick a key; it is used as written, whatever environment is chosen.
+- The first `sync` creates the schema and tables. It needs the `vector` extension and, for search by words, the `unaccent` extension. If the account may not create them, `sync` prints the exact SQL an administrator has to run, and stops.
+- Connections use TLS unless the host is this machine.
+- Search by meaning uses the same distance as the SQLite index (`exact`). Search by words uses Postgres full-text search with the `simple` configuration and accents removed, so the results are not guaranteed to match SQLite's exactly.
+- `index = "hnsw"` builds an approximate cosine index for search by meaning. The default `exact` scans every passage, and uses the same distance as SQLite.
+- One sync at a time writes a collection. A second sync of the same collection stops with a busy error.
+- A folder keeps a random id in `.basalt/collection.id`, and the store keeps the same id. A different folder that uses the same collection key is refused: give it its own `collection`.
+- `status` shows the connection, the version of the `vector` extension and the size of this collection's rows in the tables, without indexes. Other collections of the same schema are not counted.
+- `status` runs the same checks on the Postgres store as on the SQLite index, and before the first sync it says there is no index yet. The time of the last sync is not tracked for Postgres yet, so `status` shows `never`.
+
 ## Status
 
 When search does not give what you expect, `status` explains why:

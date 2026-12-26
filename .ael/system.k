@@ -161,3 +161,30 @@ impl.Bind(ref.component("source")) {
 impl.Bind(ref.component("errors")) {
     owns = [impl.glob("src/error.rs")]
 }
+
+ael.Component("pgstore") {
+    parent = ref.component("basalt")
+    title = "Postgres store"
+    statement = "The Postgres implementation of the Store contract (`[store] type = \"pgvector\"`): the schema, the SQL and the connection. Reaches the rest of the library through the contract only."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "The Postgres store is a second implementation of the Store contract; it never uses the SQLite index."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "The store holds vectors; it never runs the embedding model."
+        }
+        ael.Forbid(ref.component("parser")) {
+            reason = "The store receives parsed passages; it never parses files."
+        }
+        ael.Forbid(ref.component("source")) {
+            reason = "The store never lists or reads the folder."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("pgstore")) {
+    owns = [impl.glob("src/pgstore.rs"), impl.glob("src/pgstore/**")]
+}

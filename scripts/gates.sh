@@ -64,7 +64,10 @@ check_coverage() {
   need python3 "install Python 3 from your package manager" || return 1
   local json rc
   json=$(mktemp)
-  cargo llvm-cov --locked --workspace --no-report || { rm -f "$json"; return 1; }
+  # The live store tests run only when a Postgres address is given (BASALT_TEST_PG_URL).
+  local features=()
+  if [ -n "${BASALT_TEST_PG_URL:-}" ]; then features=(--features live-stores); fi
+  cargo llvm-cov --locked --workspace "${features[@]}" --no-report || { rm -f "$json"; return 1; }
   cargo llvm-cov report --json --output-path "$json" || { rm -f "$json"; return 1; }
   # Lines of src/ only: the tests run the code, but their own lines are not measured.
   python3 - "$json" "$PWD/src/" "$COVERAGE_MIN" <<'PY'

@@ -14,6 +14,7 @@ use crate::error::{Error, Result};
 use crate::index::Index;
 use crate::parse::Documents;
 pub use crate::pdf::child::PdfRunner;
+use crate::pgstore::PgStore;
 use crate::remote::{process_env, RemoteSource};
 use crate::retrieve::{HybridRetriever, Second};
 use crate::scan::LocalFolder;
@@ -156,7 +157,162 @@ pub fn open_read_only(state: &Path) -> Result<Box<dyn Store>> {
     Ok(Box::new(Index::open_read_only_in(state)?))
 }
 
-/// The embedding model recorded when the index of `root` was last built, if any.
-pub fn stored_model(state: &Path) -> Result<Option<String>> {
-    open_existing(state)?.meta_get(MODEL_KEY)
+/// The key of a collection in a shared store: `[store] collection` when it is set; otherwise
+/// the registered name of the folder (else its folder name), with `@env` added when an
+/// environment is chosen.
+#[must_use]
+pub fn collection_key(root: &Path, store: &config::Store, env: Option<&str>) -> String {
+    collection_key_with(root, store, env, registered_name(root).as_deref())
+}
+
+/// [`collection_key`] with the registered name given, so the rule can be checked without the
+/// user's registry.
+#[must_use]
+pub fn collection_key_with(
+    root: &Path,
+    store: &config::Store,
+    env: Option<&str>,
+    registered: Option<&str>,
+) -> String {
+    if let Some(key) = store.pgvector.as_ref().and_then(|pg| pg.collection.clone()) {
+        return key;
+    }
+    let base = registered.map_or_else(
+        || {
+            root.file_name().map_or_else(
+                || "collection".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        },
+        str::to_owned,
+    );
+    match env {
+        Some(name) => format!("{base}@{name}"),
+        None => base,
+    }
+}
+
+/// The name `basalt collections` registered for `root`, if any.
+fn registered_name(root: &Path) -> Option<String> {
+    let registry = crate::registry::Registry::load(&crate::registry::default_path().ok()?).ok()?;
+    registry.name_of(root).map(str::to_owned)
+}
+
+/// Opens the store of the collection at `root` for environment `env`, for reading: the store
+/// `basalt.toml` names, under the collection's key. Nothing is created.
+pub fn open_collection_store(root: &Path, env: Option<&str>) -> Result<Box<dyn Store>> {
+    let config = config::load_env(root, env)?;
+    let key = collection_key(root, &config.store, env);
+    open_existing_store(&config.store, &key, &crate::init::state_dir(root, env))
+}
+
+/// Opens the store `[store]` names for a sync of `collection`, and reports whether a SQLite
+/// index was rebuilt. Postgres: the tables are created or checked for `dims` values, and the
+/// collection is locked against a second writer.
+pub fn open_for_sync_store(
+    store: &config::Store,
+    collection: &str,
+    state: &Path,
+    dims: usize,
+) -> Result<(Box<dyn Store>, bool)> {
+    let Some(pg) = &store.pgvector else {
+        return open_for_sync_sized(state, dims);
+    };
+    let mut pgstore = connect_pgvector(pg, collection)?;
+    pgstore.prepare(dims)?;
+    pgstore.lock_writer()?;
+    pgstore.adopt_collection_id(&state.join(crate::pgstore::COLLECTION_FILE))?;
+    Ok((Box::new(pgstore), false))
+}
+
+/// Opens the existing store `[store]` names, for reading. Nothing is created.
+pub fn open_existing_store(
+    store: &config::Store,
+    collection: &str,
+    state: &Path,
+) -> Result<Box<dyn Store>> {
+    match &store.pgvector {
+        None => open_existing(state),
+        Some(pg) => Ok(Box::new(connect_pgvector(pg, collection)?)),
+    }
+}
+
+/// Connects to Postgres with the address the variable `url_env` names. A missing variable is
+/// an error that names it; the address itself is never part of an error.
+fn connect_pgvector(pg: &config::Pgvector, collection: &str) -> Result<PgStore> {
+    let url = std::env::var(&pg.url_env).map_err(|_| Error::Store {
+        message: format!(
+            "the environment variable {} is not set; it must hold the Postgres address",
+            pg.url_env
+        ),
+    })?;
+    PgStore::connect(&url, &pg.schema, collection, &pg.index)
+}
+
+/// The embedding model recorded when the collection's store was last built, if any.
+pub fn stored_model(store: &dyn Store) -> Result<Option<String>> {
+    store.meta_get(MODEL_KEY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Pgvector;
+
+    const UNSET: &str = "BASALT_TEST_UNSET_PG_URL_7F3A";
+
+    fn pgvector(collection: Option<&str>) -> config::Store {
+        config::Store {
+            kind: "pgvector".to_owned(),
+            pgvector: Some(Pgvector {
+                url_env: UNSET.to_owned(),
+                schema: "basalt".to_owned(),
+                collection: collection.map(str::to_owned),
+                index: "exact".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn collection_key_is_the_configured_key_or_the_registered_or_folder_name() {
+        let root = Path::new("/somewhere/notes");
+        assert_eq!(
+            collection_key_with(root, &pgvector(Some("team@prod")), None, Some("reg")),
+            "team@prod"
+        );
+        assert_eq!(
+            collection_key_with(root, &pgvector(None), None, None),
+            "notes"
+        );
+        assert_eq!(
+            collection_key_with(root, &pgvector(None), None, Some("team")),
+            "team"
+        );
+    }
+
+    #[test]
+    fn an_environment_adds_its_name_to_the_default_key_only() {
+        let root = Path::new("/somewhere/notes");
+        assert_eq!(
+            collection_key_with(root, &pgvector(None), Some("prod"), Some("team")),
+            "team@prod"
+        );
+        assert_eq!(
+            collection_key_with(root, &pgvector(Some("fixed")), Some("prod"), None),
+            "fixed"
+        );
+    }
+
+    #[test]
+    fn a_missing_address_variable_is_named_in_the_error() {
+        let Err(err) = open_existing_store(&pgvector(None), "notes", Path::new("/none")) else {
+            panic!("a missing variable must fail");
+        };
+        let text = err.to_string();
+        assert!(
+            text.contains(UNSET),
+            "the error must name the variable: {text}"
+        );
+        assert_eq!(err.code(), "store");
+    }
 }

@@ -8,6 +8,7 @@ pub mod env;
 pub mod read;
 pub mod remote;
 pub mod render;
+pub mod store;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,9 @@ pub const CONFIG_FILE: &str = "basalt.toml";
 
 /// Values a `type` or `provider` key accepts in this version.
 pub const SOURCE_TYPES: &[&str] = &["local", "s3", "azblob", "gdrive"];
-pub const STORE_TYPES: &[&str] = &["sqlite"];
+pub const STORE_TYPES: &[&str] = &["sqlite", "pgvector"];
+/// Values `[store] index` accepts: a full scan, or an HNSW graph (Postgres only).
+pub const INDEXES: &[&str] = &["exact", "hnsw"];
 pub const PROVIDERS: &[&str] = &["onnx", "openai", "ollama"];
 pub const MODES: &[&str] = &["words", "meaning", "hybrid"];
 /// Values `[chunk] strategy` and `[chunk] unit` accept.
@@ -68,7 +71,11 @@ pub const TEMPLATE: &str = "\
 # price_per_million_tokens = 0.02  # optional: sync shows the estimated cost in US dollars
 
 [store]
-# type = \"sqlite\"                 # where the index is kept; only sqlite for now
+# type = \"sqlite\"                 # where the index is kept: sqlite, or pgvector (Postgres)
+# url_env = \"BASALT_PG_URL\"       # pgvector only: name of the variable holding the address
+# schema = \"basalt\"              # pgvector only: schema of the tables; letters, digits, _
+# collection = \"notes@prod\"      # pgvector only: key of this collection; default name@env
+# index = \"exact\"                # pgvector only: exact or hnsw
 
 [retrieve]
 # mode = \"hybrid\"                 # words, meaning or hybrid
@@ -247,6 +254,25 @@ pub struct Embed {
 pub struct Store {
     #[serde(rename = "type")]
     pub kind: String,
+    /// The Postgres settings; present only when `kind` is `pgvector`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pgvector: Option<Pgvector>,
+}
+
+/// `[store]` for `type = "pgvector"`. Names only: the address itself is read from the
+/// environment variable `url_env` names, and never written in the file or printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pgvector {
+    /// Name of the environment variable that holds the connection address.
+    pub url_env: String,
+    /// Schema that holds the tables; several collections can share it. Default `basalt`.
+    pub schema: String,
+    /// Key of this collection in the shared tables. `None` means the registered name plus
+    /// the environment, as `notes@prod`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    /// `exact` (default) or `hnsw`.
+    pub index: String,
 }
 
 /// `[retrieve]`: the defaults of a query. Flags of `query` win over them.
@@ -306,6 +332,7 @@ impl Default for Config {
             },
             store: Store {
                 kind: "sqlite".to_owned(),
+                pgvector: None,
             },
             retrieve: Retrieve {
                 mode: "hybrid".to_owned(),

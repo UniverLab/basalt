@@ -95,6 +95,8 @@ pub struct Report {
     pub last_sync: Option<SystemTime>,
     /// Worst first.
     pub problems: Vec<Problem>,
+    /// What the store itself shows, as (label, value): empty for the SQLite index.
+    pub store: Vec<(String, String)>,
 }
 
 impl Report {
@@ -143,6 +145,7 @@ impl Report {
             "index_bytes": self.index_bytes,
             "models_bytes": self.models_bytes,
             "last_sync": last_sync,
+            "store": self.store.iter().cloned().collect::<std::collections::BTreeMap<String, String>>(),
             "skipped": self.skipped.iter().map(|(file, reason)| {
                 json!({"file": file, "reason": reason})
             }).collect::<Vec<Value>>(),
@@ -193,6 +196,11 @@ impl Report {
             ),
             format!("last sync: {last_sync}"),
         ];
+        lines.extend(
+            self.store
+                .iter()
+                .map(|(label, value)| format!("{label}: {value}")),
+        );
         if !self.skipped.is_empty() {
             lines.push("skipped:".to_owned());
             lines.extend(
@@ -235,7 +243,11 @@ pub fn status_in(root: &Path, env: Option<&str>, home: &Path) -> Report {
         Ok(config) => {
             report.model = config.embed.model.clone();
             check_model_supported(&config, &mut report);
-            check_index(root, env, &config, &mut report);
+            if config.store.pgvector.is_some() {
+                check_store(root, env, &config, &mut report);
+            } else {
+                check_index(root, env, &config, &mut report);
+            }
             check_commands(root, &config, &mut report);
         }
         Err(err) => report.problems.push(problem(
@@ -248,6 +260,30 @@ pub fn status_in(root: &Path, env: Option<&str>, home: &Path) -> Report {
         .problems
         .sort_by_key(|problem| Reverse(problem.verdict));
     report
+}
+
+/// The Postgres store `[store]` names: its connection, extension and table size, and the same
+/// content checks the SQLite index gets. Before the first sync the tables do not exist yet.
+fn check_store(root: &Path, env: Option<&str>, config: &Config, report: &mut Report) {
+    let collection = pipeline::collection_key(root, &config.store, env);
+    let outcome = pipeline::open_existing_store(&config.store, &collection, &state_dir(root, env))
+        .and_then(|store| {
+            if !store.prepared()? {
+                report
+                    .problems
+                    .push(problem(Verdict::OutOfDate, "there is no index yet", SYNC));
+                return Ok(());
+            }
+            report.store = store.report()?;
+            check_contents(root, config, store.as_ref(), report)
+        });
+    if let Err(err) = outcome {
+        report.problems.push(problem(
+            Verdict::Broken,
+            format!("the store cannot be read: {err}"),
+            SYNC,
+        ));
+    }
 }
 
 /// Commands in `basalt.toml` that the person has not confirmed: their files stay out of the

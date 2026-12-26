@@ -96,7 +96,7 @@ fn row(name: &str, folder: &Path) -> Row {
     if row.missing {
         return row;
     }
-    match pipeline::open_existing(&crate::init::state_dir(folder, None)) {
+    match pipeline::open_collection_store(folder, None) {
         Ok(store) => {
             row.files = store.files().ok().map(|rows| {
                 rows.iter()

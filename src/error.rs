@@ -19,6 +19,10 @@ pub enum Error {
     Config { path: PathBuf, message: String },
     /// The index could not be opened, built or searched.
     Db(String),
+    /// The Postgres store cannot be used. The message is ready to show: when a privilege or
+    /// the `vector` or `unaccent` extension is missing, it holds the SQL an administrator runs.
+    /// It never holds the connection address or a password.
+    Store { message: String },
     /// The local model or ONNX Runtime is missing, damaged or cannot run.
     Model(String),
     /// A model file could not be downloaded. The message names the file and the address.
@@ -70,6 +74,7 @@ impl Error {
             Self::Io { .. } => "io",
             Self::Config { .. } => "config",
             Self::Db(_) | Self::NewerIndex { .. } => "db",
+            Self::Store { .. } => "store",
             Self::Model(_) => "model",
             Self::Network { .. } => "network",
             Self::ModelMismatch { .. } => "model_mismatch",
@@ -154,6 +159,7 @@ impl fmt::Display for Error {
                 f,
                 "The index could not be used: {message}. Run `basalt-rag sync` to build or rebuild it."
             ),
+            Self::Store { message } => write!(f, "{message}"),
             Self::Model(message) | Self::Network { message } | Self::Eval(message) => {
                 write!(f, "{message}")
             }

@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::freshness::{refresh_in, Freshness};
 use crate::fuse::{rrf, RRF_K};
-use crate::init::state_dir;
+use crate::pipeline;
 use crate::query::{self, hit_json, query_with, verify_model_in, Hit, Mode, Models, JSON_VERSION};
 use crate::remote;
 use crate::rerank::Reranker;
@@ -168,7 +168,7 @@ fn search_one(
         )?
     } else {
         let embed = config::load_env(root, env)?.embed;
-        verify_model_in(&embed, &state_dir(root, env))?;
+        verify_model_in(&embed, pipeline::open_collection_store(root, env)?.as_ref())?;
         let embedder = source.embedder(root, env, &embed, progress)?;
         query_with(
             root,

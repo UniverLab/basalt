@@ -219,9 +219,13 @@ fn sync_locked_with(
     allow_empty: bool,
 ) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
+    let state = state_dir(root, env);
     sync_into(
-        root,
-        &state_dir(root, env),
+        Target {
+            root,
+            env,
+            state: &state,
+        },
         &config,
         embedder,
         progress,
@@ -230,23 +234,33 @@ fn sync_locked_with(
     )
 }
 
+/// Where a sync writes: the folder, the environment it runs for (the collection key adds it),
+/// and the folder of the index.
+pub struct Target<'a> {
+    pub root: &'a Path,
+    pub env: Option<&'a str>,
+    pub state: &'a Path,
+}
+
 /// Brings the index in `state` up to date with the folder of `root`, split and embedded as
 /// `config` says. The collection's own index is `state_dir(root, env)`; the matrix of
 /// `eval --matrix` gives its own temporary `state`. The caller holds any lock.
 pub fn sync_into(
-    root: &Path,
-    state: &Path,
+    target: Target<'_>,
     config: &config::Config,
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
     runner: &PdfRunner,
     allow_empty: bool,
 ) -> Result<SyncReport> {
+    let Target { root, env, state } = target;
     if embedder.dimensions() == 0 {
         // A remote service whose size was not configured tells it in its first answer.
         embedder.embed_passages(&[" "])?;
     }
-    let (mut store, rebuilt) = pipeline::open_for_sync_sized(state, embedder.dimensions())?;
+    let collection = pipeline::collection_key(root, &config.store, env);
+    let (mut store, rebuilt) =
+        pipeline::open_for_sync_store(&config.store, &collection, state, embedder.dimensions())?;
     let commands = Commands::from_parse(
         &config.parse,
         commands_consent::is_confirmed(root, &config.parse),

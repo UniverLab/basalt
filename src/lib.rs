@@ -41,6 +41,7 @@ pub mod migrate;
 pub mod multi;
 pub mod parse;
 pub mod pdf;
+pub mod pgstore;
 pub mod pipeline;
 pub mod plan;
 pub mod preview;

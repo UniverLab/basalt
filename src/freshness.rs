@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::config;
-use crate::contract::Item;
+use crate::contract::{Item, Store};
 use crate::embed::EmbedderSource;
 use crate::error::Result;
 use crate::index::{index_file, FileRecord};
@@ -54,17 +54,21 @@ pub fn refresh_in(
     source: &mut dyn EmbedderSource,
 ) -> Result<Freshness> {
     let state = state_dir(root, env);
-    if no_sync || !index_file(&state).is_file() {
+    let config = config::load_env(root, env)?;
+    // A Postgres collection has no index file: its store is the index.
+    if no_sync || (config.store.pgvector.is_none() && !index_file(&state).is_file()) {
         return Ok(Freshness::default());
     }
     let pending = pending_in(root, env)?;
-    let config = config::load_env(root, env)?;
     // A remote service is asked only by `sync`: a question never sends changed passages.
     let remote = config.embed.provider != "onnx";
     if remote
         || pending == 0
         || pending > AUTO_SYNC_LIMIT
-        || !model_is_current(&state, &config.embed)?
+        || !model_is_current(
+            pipeline::open_collection_store(root, env)?.as_ref(),
+            &config.embed,
+        )?
     {
         return Ok(Freshness {
             pending,
@@ -96,16 +100,16 @@ pub fn pending(root: &Path) -> Result<usize> {
 pub fn pending_in(root: &Path, env: Option<&str>) -> Result<usize> {
     let config = config::load_env(root, env)?;
     let listing = pipeline::listing(root, &config.source)?;
-    let stored = pipeline::open_existing(&state_dir(root, env))?.files()?;
+    let stored = pipeline::open_collection_store(root, env)?.files()?;
     Ok(count_pending(&listing.items, &stored))
 }
 
 /// A changed `model` makes a sync embed the whole folder again, which is far more than the
 /// files a query may sync; so a query leaves that to `sync`. An index that records no model
 /// has never committed a sync, so every file is pending and the limit already applies.
-fn model_is_current(state: &Path, embed: &config::Embed) -> Result<bool> {
+fn model_is_current(store: &dyn Store, embed: &config::Embed) -> Result<bool> {
     let configured = embed.model.clone();
-    let stored = pipeline::stored_model(state)?;
+    let stored = pipeline::stored_model(store)?;
     Ok(stored.as_deref().is_none_or(|stored| stored == configured))
 }
 

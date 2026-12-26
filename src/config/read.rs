@@ -8,7 +8,7 @@ use toml::{Table, Value};
 
 use super::{
     Chunk, Config, Embed, Eval, Parse, Retrieve, Source, Store, CONTEXTS, DEFAULT_TIMEOUT_SECONDS,
-    MODES, PROVIDERS, SOURCE_TYPES, STORE_TYPES, STRATEGIES, UNITS,
+    MODES, PROVIDERS, SOURCE_TYPES, STRATEGIES, UNITS,
 };
 use crate::embed::remote::{self, OPENAI_URL};
 use crate::error::{Error, Result};
@@ -16,6 +16,7 @@ use crate::registry;
 use crate::rerank::RERANKERS;
 
 use super::remote as remote_source;
+use super::store::store;
 
 /// Sections a file may hold at the top level, besides `env`.
 const SECTIONS: &[&str] = &[
@@ -141,7 +142,12 @@ fn section<'a>(path: &Path, table: &'a Table, name: &str) -> Result<Option<&'a T
 }
 
 /// Refuses a key that is not in `allowed`, and a key that would hold a secret.
-fn check_keys(path: &Path, section: &str, table: &Table, allowed: &[&str]) -> Result<()> {
+pub(super) fn check_keys(
+    path: &Path,
+    section: &str,
+    table: &Table,
+    allowed: &[&str],
+) -> Result<()> {
     for key in table.keys() {
         if SECRET_KEYS.contains(&key.as_str()) {
             return Err(fail(path, format!(
@@ -321,20 +327,6 @@ fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {
         watch: false,
         remote: Some(remote),
     })
-}
-
-fn store(path: &Path, table: &Table, type_required: bool) -> Result<Store> {
-    check_keys(path, "[store]", table, &["type"])?;
-    let kind = choice(
-        path,
-        "store",
-        table,
-        "type",
-        STORE_TYPES,
-        type_required,
-        "sqlite",
-    )?;
-    Ok(Store { kind })
 }
 
 fn chunk(path: &Path, table: &Table) -> Result<Chunk> {
@@ -579,7 +571,7 @@ pub(super) fn text(path: &Path, section: &str, table: &Table, key: &str) -> Resu
 }
 
 /// A string from a fixed list. `required` refuses a missing key; `fallback` is used otherwise.
-fn choice(
+pub(super) fn choice(
     path: &Path,
     section: &str,
     table: &Table,

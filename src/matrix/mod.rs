@@ -18,18 +18,18 @@ use toml::Value;
 
 use crate::config::{self, chunking_text, Config, Embed, Retrieve, CONFIG_FILE};
 use crate::consent;
-use crate::contract::Mode;
+use crate::contract::{Mode, Store};
 use crate::embed::{remote, Embedder};
 use crate::error::{Error, Result};
 use crate::eval::{self, Question};
 use crate::filter::{self, Filter};
 use crate::freshness;
 use crate::index::sha256_hex;
-use crate::init::{state_dir, INDEX_DIR};
+use crate::init::INDEX_DIR;
 use crate::pipeline;
 use crate::query::{query_at, Ask, Models};
 use crate::rerank::Reranker;
-use crate::sync::sync_into;
+use crate::sync::{sync_into, Target};
 use crate::Progress;
 use grid::{Grid, Invalid, Setting};
 
@@ -123,7 +123,7 @@ pub fn plan(
     }
     let base = config::load_env(root, env)?;
     let grid = grid::expand(&root.join(CONFIG_FILE), &base, matrix)?;
-    let store = pipeline::open_existing(&state_dir(root, env))?;
+    let store = pipeline::open_collection_store(root, env)?;
     let files = store.files()?;
     let bytes: i64 = files.iter().map(|file| file.size).sum();
     let mut hashing = grid
@@ -200,19 +200,29 @@ fn build_and_score(
     let mut model = (deps.embedder)(&combo.config.embed)?;
     let models_reranker = (deps.reranker)(&combo.config.retrieve)?;
     let runner = pipeline::pdf_runner()?;
+    // A combination's index is a temporary SQLite file, whatever `[store]` the collection uses.
+    let mut config = combo.config.clone();
+    config.store = config::Store {
+        kind: "sqlite".to_owned(),
+        pgvector: None,
+    };
     sync_into(
-        root,
-        state,
-        &combo.config,
+        Target {
+            root,
+            env: None,
+            state,
+        },
+        &config,
         model.as_mut(),
         &mut *deps.progress,
         &runner,
         false,
     )?;
+    let store = pipeline::open_existing(state)?;
     let report = eval::score(
         root,
-        state,
-        &combo.config,
+        store.as_ref(),
+        &config,
         &plan.questions,
         k,
         model.as_mut(),
@@ -232,8 +242,8 @@ fn build_and_score(
     };
     let times = time_queries(
         root,
-        state,
-        &combo.config,
+        store.as_ref(),
+        &config,
         &plan.questions,
         k,
         model.as_mut(),
@@ -257,7 +267,7 @@ fn build_and_score(
 /// searches are the ones the configuration makes: its mode, with the second pass if any.
 fn time_queries(
     root: &Path,
-    state: &Path,
+    store: &dyn Store,
     config: &Config,
     questions: &[Question],
     k: usize,
@@ -279,7 +289,7 @@ fn time_queries(
                 embedder: Some(&mut *embedder),
                 reranker,
             };
-            query_at(root, state, config, ask, models)
+            query_at(root, store, config, ask, models)
         };
         search(embedder)?;
         for _ in 0..TIMED_RUNS {

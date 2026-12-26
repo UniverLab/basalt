@@ -17,7 +17,6 @@ use crate::contract::{Entry, Store};
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::freshness;
-use crate::init::state_dir;
 use crate::pipeline;
 use crate::query::{query_at, Ask, Hit, Mode, Models};
 use crate::rerank::Reranker;
@@ -394,9 +393,10 @@ pub fn run_in(
 ) -> Result<Report> {
     let questions = parse_qa(qa)?;
     let config = config::load_env(root, env)?;
+    let store = pipeline::open_collection_store(root, env)?;
     let mut report = score(
         root,
-        &state_dir(root, env),
+        store.as_ref(),
         &config,
         &questions,
         k,
@@ -431,19 +431,18 @@ fn primary_index(rows: &[Row], name: &str) -> usize {
         .unwrap_or(rows.len().saturating_sub(1))
 }
 
-/// Scores `questions` against the index in `state`, searched with the settings `config`. The
+/// Scores `questions` against the open `store`, searched with the settings `config`. The
 /// report's `pending` is left at 0; the caller that knows the collection fills it in.
 pub fn score(
     root: &Path,
-    state: &Path,
+    store: &dyn Store,
     config: &config::Config,
     questions: &[Question],
     k: usize,
     embedder: &mut dyn Embedder,
     reranker: Option<&dyn Reranker>,
 ) -> Result<Report> {
-    let store = pipeline::open_existing(state)?;
-    let indexed = indexed_paths(store.as_ref())?;
+    let indexed = indexed_paths(store)?;
     let rows = rows(reranker.is_some());
     let primary = primary_index(&rows, &primary_name(&config.retrieve, reranker.is_some()));
     let mut sums = vec![Sums::default(); rows.len()];
@@ -478,7 +477,7 @@ pub fn score(
                 filter: &filter,
                 limit: k,
             };
-            let hits = query_at(root, state, config, ask, models)?;
+            let hits = query_at(root, store, config, ask, models)?;
             total.times.push(elapsed_ms(started));
             let judgment = judge(&hits, &expected, k);
             if index == primary {

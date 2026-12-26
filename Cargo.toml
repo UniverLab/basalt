@@ -30,6 +30,12 @@ flate2 = "1"
 tar = "0.4"
 dirs = "6"
 lopdf = { version = "0.45", default-features = false }
+# Postgres store (`[store] type = "pgvector"`): synchronous client, TLS through the rustls the
+# HTTP client already uses.
+postgres = "0.19"
+postgres_rustls = "0.1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls-native-certs = "0.8"
 # YAML block at the top of Markdown files: the fields a `query --where` filters by.
 yaml-rust2 = "0.13"
 # File system events for `basalt-rag watch`: only a wake-up, the sync decides what changed.
@@ -48,6 +54,10 @@ ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-24"] }
+
+[features]
+# Runs the Store contract suite against a live Postgres (tests/pg_live.rs); CI turns it on.
+live-stores = []
 
 [dev-dependencies]
 tempfile = "3"
