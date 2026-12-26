@@ -13,7 +13,7 @@ use basalt_core::eval::{self, QA_FILE};
 use basalt_core::filter::Filter;
 use basalt_core::query::{query_with, Hit, Mode, Models};
 use basalt_core::registry::Registry;
-use basalt_core::rerank::onnx::{assemble, MAX_TOKENS, QUESTION_MAX};
+use basalt_core::rerank::onnx::{assemble, Specials, MAX_TOKENS, QUESTION_MAX};
 use basalt_core::rerank::{self, fake::FakeReranker, Reranker, MODEL_NAME, NONE, RERANKERS};
 use basalt_core::sync_with;
 use basalt_core::Progress;
@@ -143,17 +143,23 @@ fn candidates_must_be_from_five_to_two_hundred() {
 #[test]
 fn a_question_over_the_limit_is_cut_to_256_tokens_and_a_passage_to_the_room_left() {
     let question: Vec<u32> = (0..300).collect();
-    let pair = assemble(&question, &[7, 8], 101, 102);
-    assert_eq!(pair.ids[0], 101);
-    assert_eq!(pair.ids.len(), 1 + QUESTION_MAX + 1 + 2 + 1);
+    let specials = Specials {
+        start: 0,
+        end: 2,
+        pad: 1,
+    };
+    let pair = assemble(&question, &[7, 8], specials);
+    assert_eq!(pair.ids[0], 0);
+    assert_eq!(pair.ids.len(), 1 + QUESTION_MAX + 2 + 2 + 1);
+    assert_eq!(pair.ids[QUESTION_MAX + 1], 2, "the question ends with </s>");
     assert_eq!(
-        pair.types[QUESTION_MAX + 1],
-        0,
-        "the passage starts in segment 1"
+        pair.ids[QUESTION_MAX + 2],
+        2,
+        "a second </s> joins the passage"
     );
-    assert_eq!(pair.types[QUESTION_MAX + 2], 1);
+    assert!(pair.types.iter().all(|&kind| kind == 0), "one segment");
     let long: Vec<u32> = (0..600).collect();
-    let short = assemble(&[1, 2, 3], &long, 101, 102);
+    let short = assemble(&[1, 2, 3], &long, specials);
     assert_eq!(short.ids.len(), MAX_TOKENS);
 }
 

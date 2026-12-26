@@ -1,9 +1,10 @@
 //! The real second pass: the cross-encoder run through ONNX Runtime on the CPU.
 //!
-//! Each question and passage is read as one input, `[CLS] question [SEP] passage [SEP]`. The
-//! question is cut to [`QUESTION_MAX`] tokens and the passage to what is left of
-//! [`MAX_TOKENS`]. Runs are sequential and single-threaded and use a fixed batch, so the same
-//! question gives the same scores on every run.
+//! Each question and passage is read as one input, `<s> question </s> </s> passage </s>`, the
+//! layout of the XLM-RoBERTa models. The special token ids come from the loaded tokenizer, never
+//! from constants. The question is cut to [`QUESTION_MAX`] tokens and the passage to what is
+//! left of [`MAX_TOKENS`]. Runs are sequential and single-threaded and use a fixed batch, so the
+//! same question gives the same scores on every run.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -24,46 +25,82 @@ pub const MAX_TOKENS: usize = 512;
 /// Longest question the model reads, in tokens; a longer one is cut.
 pub const QUESTION_MAX: usize = 256;
 
-/// The three special tokens of a pair: `[CLS]`, the separator, and padding.
-const SPECIALS: usize = 3;
+/// The four special tokens of a pair: the start, the two separators and the end.
+const SPECIALS: usize = 4;
 
-/// One question and passage as the model reads them: token ids and segment ids.
+/// The ids of the special tokens a pair and a batch need, read from the tokenizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Specials {
+    /// The start token, `<s>`.
+    pub start: u32,
+    /// The end token, `</s>`, which also separates the question from the passage.
+    pub end: u32,
+    /// The padding token, `<pad>`.
+    pub pad: u32,
+}
+
+/// One question and passage as the model reads them: token ids and token type ids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pair {
     /// Token ids of the pair.
     pub ids: Vec<u32>,
-    /// Token type ids of the pair.
+    /// Token type ids of the pair; every one is 0.
     pub types: Vec<u32>,
 }
 
-/// Joins a question and a passage the way the model was trained: `[CLS] q [SEP]` is segment
-/// 0, `p [SEP]` is segment 1. The question is cut to [`QUESTION_MAX`] tokens first, then the
-/// passage to the room that is left, so the result never exceeds [`MAX_TOKENS`].
+/// Joins a question and a passage as `<s> question </s> </s> passage </s>`. The question is cut
+/// to [`QUESTION_MAX`] tokens first, then the passage to the room that is left, so the result
+/// never exceeds [`MAX_TOKENS`].
 #[must_use]
-pub fn assemble(question: &[u32], passage: &[u32], cls: u32, sep: u32) -> Pair {
+pub fn assemble(question: &[u32], passage: &[u32], specials: Specials) -> Pair {
     let question = question.get(..QUESTION_MAX).unwrap_or(question);
     let room = MAX_TOKENS - SPECIALS - question.len();
     let passage = passage.get(..room).unwrap_or(passage);
     let mut ids = Vec::with_capacity(question.len() + passage.len() + SPECIALS);
-    ids.push(cls);
+    ids.push(specials.start);
     ids.extend_from_slice(question);
-    ids.push(sep);
-    let first_segment_b = ids.len();
+    ids.push(specials.end);
+    ids.push(specials.end);
     ids.extend_from_slice(passage);
-    ids.push(sep);
-    let types = (0..ids.len())
-        .map(|at| u32::from(at >= first_segment_b))
-        .collect();
+    ids.push(specials.end);
+    let types = vec![0; ids.len()];
     Pair { ids, types }
+}
+
+/// The padded tensors of one batch, each row-major with `shape`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchLayout {
+    /// `[pairs, longest pair]`.
+    pub shape: [usize; 2],
+    /// Token ids, padded with the padding token.
+    pub ids: Vec<i64>,
+    /// Attention mask: 1 for every real token, 0 for every padded position.
+    pub mask: Vec<i64>,
+    /// Token type ids, padded with 0.
+    pub types: Vec<i64>,
+}
+
+/// Lays out a batch of pairs as padded tensors, padding on the right to the longest pair.
+#[must_use]
+pub fn batch_layout(pairs: &[Pair], pad: u32) -> BatchLayout {
+    let len = pairs.iter().map(|pair| pair.ids.len()).max().unwrap_or(0);
+    let mask = pairs
+        .iter()
+        .flat_map(|pair| (0..len).map(move |at| i64::from(at < pair.ids.len())))
+        .collect();
+    BatchLayout {
+        shape: [pairs.len(), len],
+        ids: padded(pairs, len, pad, |pair| &pair.ids),
+        mask,
+        types: padded(pairs, len, 0, |pair| &pair.types),
+    }
 }
 
 /// The cross-encoder with its tokenizer.
 pub struct CrossEncoder {
     session: Mutex<Session>,
     tokenizer: Tokenizer,
-    cls: u32,
-    sep: u32,
-    pad: u32,
+    specials: Specials,
     token_type_ids: bool,
 }
 
@@ -79,15 +116,11 @@ impl CrossEncoder {
             .any(|input| input.name() == "token_type_ids");
         let tokenizer = Tokenizer::from_file(tokenizer)
             .map_err(|err| Error::Model(format!("the tokenizer could not be loaded: {err}")))?;
-        let cls = special(&tokenizer, "[CLS]")?;
-        let sep = special(&tokenizer, "[SEP]")?;
-        let pad = special(&tokenizer, "[PAD]")?;
+        let specials = specials(&tokenizer)?;
         Ok(Self {
             session: Mutex::new(session),
             tokenizer,
-            cls,
-            sep,
-            pad,
+            specials,
             token_type_ids,
         })
     }
@@ -102,22 +135,16 @@ impl CrossEncoder {
 
     /// Runs one batch of pairs and returns the score of each.
     fn run_batch(&self, pairs: &[Pair]) -> Result<Vec<f32>> {
-        let len = pairs.iter().map(|pair| pair.ids.len()).max().unwrap_or(0);
-        let shape = [pairs.len(), len];
-        let ids = padded(pairs, len, self.pad, |pair| &pair.ids);
-        let mask: Vec<i64> = pairs
-            .iter()
-            .flat_map(|pair| (0..len).map(move |at| i64::from(at < pair.ids.len())))
-            .collect();
-        let types = padded(pairs, len, 0, |pair| &pair.types);
+        let layout = batch_layout(pairs, self.specials.pad);
+        let shape = layout.shape;
         let run_err = |err: ort::Error| Error::Model(format!("the model failed to run: {err}"));
-        let input_ids = Tensor::from_array((shape, ids)).map_err(run_err)?;
-        let attention = Tensor::from_array((shape, mask)).map_err(run_err)?;
+        let input_ids = Tensor::from_array((shape, layout.ids)).map_err(run_err)?;
+        let attention = Tensor::from_array((shape, layout.mask)).map_err(run_err)?;
         let mut session = self.session.lock().map_err(|_| {
             Error::Model("the reranker is unusable after an earlier failure".to_owned())
         })?;
         let outputs = if self.token_type_ids {
-            let token_types = Tensor::from_array((shape, types)).map_err(run_err)?;
+            let token_types = Tensor::from_array((shape, layout.types)).map_err(run_err)?;
             session.run(ort::inputs![
                 "input_ids" => input_ids,
                 "attention_mask" => attention,
@@ -147,13 +174,23 @@ impl Reranker for CrossEncoder {
         let mut pairs = Vec::with_capacity(passages.len());
         for passage in passages {
             let passage_ids = self.ids(passage)?;
-            pairs.push(assemble(&question_ids, &passage_ids, self.cls, self.sep));
+            pairs.push(assemble(&question_ids, &passage_ids, self.specials));
         }
         for batch in pairs.chunks(BATCH) {
             scores.extend(self.run_batch(batch)?);
         }
         Ok(scores)
     }
+}
+
+/// The ids of the special tokens of a pair, read from the tokenizer. A tokenizer without one of
+/// them is not a pair model.
+fn specials(tokenizer: &Tokenizer) -> Result<Specials> {
+    Ok(Specials {
+        start: special(tokenizer, "<s>")?,
+        end: special(tokenizer, "</s>")?,
+        pad: special(tokenizer, "<pad>")?,
+    })
 }
 
 /// The id of a special token the tokenizer must know.
@@ -199,29 +236,79 @@ fn load_err(err: impl std::fmt::Display) -> Error {
 mod tests {
     use super::*;
 
+    const SPEC: Specials = Specials {
+        start: 0,
+        end: 2,
+        pad: 1,
+    };
+
+    /// A small tokenizer with the three special tokens of the model, defined in the test.
+    const PAIR_VOCAB: &str = r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"<s>":0,"<pad>":1,"</s>":2,"<unk>":3},"unk_token":"<unk>"}}"#;
+
+    fn tokenizer(json: &str) -> Tokenizer {
+        Tokenizer::from_bytes(json.as_bytes()).expect("a valid tokenizer")
+    }
+
     #[test]
     fn a_long_question_is_cut_to_256_tokens() {
         let question: Vec<u32> = (100..400).collect();
-        let pair = assemble(&question, &[7, 8], 1, 2);
-        assert_eq!(pair.ids[0], 1);
+        let pair = assemble(&question, &[7, 8], SPEC);
+        assert_eq!(pair.ids[0], 0);
         assert_eq!(&pair.ids[1..=QUESTION_MAX], &question[..QUESTION_MAX]);
         assert_eq!(pair.ids[QUESTION_MAX + 1], 2);
-        assert_eq!(pair.ids.len(), 1 + QUESTION_MAX + 1 + 2 + 1);
+        assert_eq!(pair.ids[QUESTION_MAX + 2], 2);
+        assert_eq!(pair.ids.len(), 1 + QUESTION_MAX + 2 + 2 + 1);
     }
 
     #[test]
     fn a_long_passage_is_cut_so_the_pair_fits_512_tokens() {
         let passage: Vec<u32> = (0..1000).collect();
-        let pair = assemble(&[5, 6], &passage, 1, 2);
+        let pair = assemble(&[5, 6], &passage, SPEC);
         assert_eq!(pair.ids.len(), MAX_TOKENS);
+        assert_eq!(pair.ids[0], 0);
         assert_eq!(pair.ids.last(), Some(&2));
     }
 
     #[test]
-    fn the_second_segment_starts_after_the_first_separator() {
-        let pair = assemble(&[5, 6], &[7], 1, 2);
-        assert_eq!(pair.ids, vec![1, 5, 6, 2, 7, 2]);
-        assert_eq!(pair.types, vec![0, 0, 0, 0, 1, 1]);
+    fn the_pair_is_start_question_two_ends_passage_end() {
+        let pair = assemble(&[5, 6], &[7], SPEC);
+        assert_eq!(pair.ids, vec![0, 5, 6, 2, 2, 7, 2]);
+        assert_eq!(pair.types, vec![0; 7]);
+    }
+
+    #[test]
+    fn specials_are_read_from_the_tokenizer_by_name() {
+        let found = specials(&tokenizer(PAIR_VOCAB)).expect("all three tokens");
+        assert_eq!(
+            found,
+            Specials {
+                start: 0,
+                end: 2,
+                pad: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_tokenizer_without_the_end_token_is_not_a_pair_model() {
+        let without_end = PAIR_VOCAB.replace(r#""</s>":2,"#, "");
+        let err = specials(&tokenizer(&without_end)).expect_err("no end token");
+        let text = err.to_string();
+        assert!(text.contains("</s>"), "{text}");
+        assert!(text.contains("not a pair model"), "{text}");
+    }
+
+    #[test]
+    fn a_batch_is_padded_with_pad_and_masks_only_real_tokens() {
+        let short = assemble(&[5], &[7], SPEC);
+        let long = assemble(&[5, 6], &[7, 8], SPEC);
+        let layout = batch_layout(&[short, long], SPEC.pad);
+        assert_eq!(layout.shape, [2, 8]);
+        assert_eq!(&layout.ids[..8], &[0, 5, 2, 2, 7, 2, 1, 1]);
+        assert_eq!(&layout.mask[..8], &[1, 1, 1, 1, 1, 1, 0, 0]);
+        assert_eq!(&layout.ids[8..], &[0, 5, 6, 2, 2, 7, 8, 2]);
+        assert_eq!(&layout.mask[8..], &[1; 8]);
+        assert_eq!(layout.types, vec![0; 16]);
     }
 
     #[test]
