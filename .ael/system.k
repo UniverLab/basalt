@@ -151,7 +151,7 @@ impl.Bind(ref.component("retrieve")) {
 }
 
 impl.Bind(ref.component("parser")) {
-    owns = [impl.glob("src/parse.rs")]
+    owns = [impl.glob("src/parse.rs"), impl.glob("src/pdf/**"), impl.glob("src/isolate.rs")]
 }
 
 impl.Bind(ref.component("source")) {
@@ -244,4 +244,115 @@ ael.Component("compare") {
 
 impl.Bind(ref.component("compare")) {
     owns = [impl.glob("src/compare*")]
+}
+
+ael.Component("remote") {
+    parent = ref.component("basalt")
+    title = "Cloud sources"
+    statement = "Reads folders and documents from cloud services. Reaches the rest of the library through the Source contract only."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "Cloud sources list and read documents; the index is not their concern."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "Cloud sources do not embed; the embedding model is a later stage."
+        }
+        ael.Forbid(ref.component("parser")) {
+            reason = "Cloud sources hand over raw documents; parsing is a separate stage."
+        }
+        ael.Forbid(ref.component("retrieve")) {
+            reason = "Cloud sources never search; retrieval reads the index only through the Store contract."
+        }
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "Cloud sources never name a specific store implementation."
+        }
+        ael.Forbid(ref.component("qdrant")) {
+            reason = "Cloud sources never name a specific store implementation."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("remote")) {
+    owns = [impl.glob("src/remote/**")]
+}
+
+ael.Component("rerank") {
+    parent = ref.component("basalt")
+    title = "Reranking"
+    statement = "Reorders the ranked passages of a search with a second scoring pass. Receives its candidates from its caller and never reads the index."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "Reranking scores the candidates it is given; it never reads the SQLite index."
+        }
+        ael.Forbid(ref.component("parser")) {
+            reason = "Reranking orders passages; it never parses files."
+        }
+        ael.Forbid(ref.component("source")) {
+            reason = "Reranking never lists or reads the folder."
+        }
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "Reranking receives candidates through the contract, never from a specific store."
+        }
+        ael.Forbid(ref.component("qdrant")) {
+            reason = "Reranking receives candidates through the contract, never from a specific store."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("rerank")) {
+    owns = [impl.glob("src/rerank/**")]
+}
+
+ael.Component("commands") {
+    parent = ref.component("basalt")
+    title = "External commands"
+    statement = "Runs the external commands a person configures for parsing or processing. Stages use the contracts only, never the command implementation."
+    forbids = [
+        ael.Forbid(ref.component("model")) {
+            reason = "External commands run the configured program; the embedding model is a separate component."
+        }
+        ael.Forbid(ref.component("source")) {
+            reason = "External commands never list or read the folder themselves."
+        }
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "External commands never use a specific store implementation."
+        }
+        ael.Forbid(ref.component("qdrant")) {
+            reason = "External commands never use a specific store implementation."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("commands")) {
+    owns = [impl.glob("src/commands*.rs")]
+}
+
+ael.Component("evaluation") {
+    parent = ref.component("basalt")
+    title = "Evaluation"
+    statement = "Measures how well a search answers a set of questions, and runs the matrix of settings that the measurements compare. Reaches the stores through the pipeline and the Store contract only."
+    forbids = [
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "Evaluation reads stores through the Store contract, never a specific one."
+        }
+        ael.Forbid(ref.component("qdrant")) {
+            reason = "Evaluation reads stores through the Store contract, never a specific one."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("evaluation")) {
+    owns = [impl.glob("src/eval.rs"), impl.glob("src/matrix/**")]
 }
