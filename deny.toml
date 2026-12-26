@@ -20,6 +20,11 @@ ignore = [
   # vulnerability in it gets its own advisory and still fails this check.
   # Remove this line when `rmcp` stops using it.
   { id = "RUSTSEC-2026-0543", reason = "runtime dependency of rmcp; unmaintained, not vulnerable" },
+  # `ttf-parser` is unmaintained, with no known vulnerability. It reads the fonts
+  # inside a PDF, in the child process that has a time limit, and comes with
+  # `pdf-extract` (through its `lopdf`), which has no release without it.
+  # Remove this line when `pdf-extract` stops using it.
+  { id = "RUSTSEC-2026-0192", reason = "font reader behind pdf-extract; unmaintained, not vulnerable" },
 ]
 
 [licenses]
