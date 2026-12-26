@@ -64,6 +64,11 @@ check_lints() {
   [ "$missing" -eq 0 ] || return 1
   need cargo "install the Rust toolchain (rustup)" || return 1
   cargo clippy --locked --workspace --lib --bins -- -D warnings
+  # The workspace build turns every feature on through the command line crate, so the engine
+  # is also checked alone, as a program that links it gets it.
+  if [ -d crates/basalt-core ]; then
+    cargo clippy --locked -p basalt-core --lib -- -D warnings || return 1
+  fi
 }
 
 # --- coverage ---------------------------------------------------------------
@@ -348,6 +353,22 @@ check_map() {
   fi
   report=$(map_reasons "$base")
   rc=$?
+  # A ban that a file can no longer carry, as when it moves to the command line crate, is
+  # lifted by the same maintainer row that the guards honour, read from the base commit.
+  if [ "$rc" -ne 0 ]; then
+    local kept='' EXC_TEXT
+    EXC_TEXT=$(git show "$base:$EXCEPTIONS" 2>/dev/null)
+    while IFS=$'\t' read -r file line text; do
+      [ -n "$file" ] || continue
+      if excepted "$file" ael; then
+        say "architecture: excepted ${file}: ${text}"
+      else
+        kept+="${file}"$'\t'"${line}"$'\t'"${text}"$'\n'
+      fi
+    done <<<"$report"
+    report=${kept%$'\n'}
+    [ -n "$report" ] || rc=0
+  fi
   if [ "$rc" -ne 0 ]; then
     while IFS=$'\t' read -r file line text; do
       say "architecture: ${file}:${line}: ${text}"
