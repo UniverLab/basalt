@@ -15,8 +15,8 @@ Every key of `basalt.toml` with its default, and the settings that go with them.
 | `watch` | `true` | `false` leaves the collection out of `watch` and `mcp`; a remote source cannot be watched |
 | `bucket` | none | `s3` only: the bucket that holds the files |
 | `prefix` | none | `s3` and `azblob`: only the objects under this prefix |
-| `region` | none | `s3` only: the region; `auto` for R2 |
-| `endpoint` | none | `s3` only: another S3-compatible service, such as R2; `https`, or `http` on this machine only |
+| `region` | none | `s3` only: the region. Needed unless `endpoint` is set or `AWS_REGION`/`AWS_DEFAULT_REGION` holds one; with `endpoint` and no region, those variables are read, else `auto` (as for R2). Without either, the source stops and names `AWS_REGION` |
+| `endpoint` | none | `s3` and `azblob`: `s3`: another S3-compatible service, such as R2. `azblob`: the blob service, default `https://<account>.blob.core.windows.net`; for an emulator, include its account path, such as `http://127.0.0.1:10000/devstoreaccount1`. `https`, or `http` on this machine only |
 | `access_key_env` | none | `s3` only: the name of the variable that holds the access key |
 | `secret_key_env` | none | `s3` only: the name of the variable that holds the secret |
 | `session_token_env` | none | `s3` only: the name of the variable that holds a session token |
@@ -217,7 +217,7 @@ secret_key_env = "R2_SECRET_KEY"   # optional: the variable that holds the secre
 session_token_env = "R2_SESSION_TOKEN"   # optional: the variable that holds a session token
 ```
 
-- `type = "azblob"` takes `account`, `container` and `prefix`; its key is read from `AZURE_STORAGE_KEY` or, failing that, a SAS token from `AZURE_STORAGE_SAS_TOKEN` (or the names given by `account_key_env` and `sas_token_env`).
+- `type = "azblob"` takes `account`, `container` and `prefix`, and optionally `endpoint` (the default is the account's blob address); its key is read from `AZURE_STORAGE_KEY` or, failing that, a SAS token from `AZURE_STORAGE_SAS_TOKEN` (or the names given by `account_key_env` and `sas_token_env`).
 - `type = "gdrive"` takes `folder`; its access token is read from `GDRIVE_ACCESS_TOKEN` (or `access_token_env`).
 - S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` when no `*_env` name is given.
 

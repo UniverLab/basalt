@@ -7,6 +7,12 @@
     feature = "source-azblob",
     feature = "source-gdrive"
 ))]
+mod endpoint;
+#[cfg(any(
+    feature = "source-s3",
+    feature = "source-azblob",
+    feature = "source-gdrive"
+))]
 mod rules;
 #[cfg(any(
     feature = "source-s3",
@@ -14,6 +20,13 @@ mod rules;
     feature = "source-gdrive"
 ))]
 mod source;
+
+#[cfg(any(
+    feature = "source-s3",
+    feature = "source-azblob",
+    feature = "source-gdrive"
+))]
+use endpoint::{azblob_endpoint, s3_region};
 
 #[cfg(any(
     feature = "source-s3",
@@ -214,9 +227,7 @@ fn s3(remote: &Remote, env: Env, secrets: &mut Vec<String>) -> Result<Operator> 
     if let Some(root) = prefix {
         builder = builder.root(root);
     }
-    if let Some(region) = region {
-        builder = builder.region(region);
-    }
+    builder = builder.region(&s3_region(region.as_ref(), endpoint.as_ref(), env)?);
     if let Some(endpoint) = endpoint {
         builder = builder.endpoint(endpoint);
     }
@@ -235,6 +246,7 @@ fn azblob(remote: &Remote, env: Env, secrets: &mut Vec<String>) -> Result<Operat
     let Remote::Azblob {
         account,
         container,
+        endpoint,
         prefix,
         account_key_env,
         sas_token_env,
@@ -246,7 +258,8 @@ fn azblob(remote: &Remote, env: Env, secrets: &mut Vec<String>) -> Result<Operat
     let sas_name = name_or(sas_token_env.as_ref(), AZBLOB_SAS_TOKEN);
     let mut builder = services::Azblob::default()
         .account_name(account)
-        .container(container);
+        .container(container)
+        .endpoint(&azblob_endpoint(account, endpoint.as_ref()));
     if let Some(root) = prefix {
         builder = builder.root(root);
     }
@@ -408,6 +421,7 @@ mod tests {
         let remote = Remote::Azblob {
             account: "acc".into(),
             container: "c".into(),
+            endpoint: None,
             prefix: None,
             account_key_env: None,
             sas_token_env: None,
@@ -419,5 +433,76 @@ mod tests {
             text.contains(AZBLOB_ACCOUNT_KEY) && text.contains(AZBLOB_SAS_TOKEN),
             "{text}"
         );
+    }
+
+    /// The keys every cloud test sets: the variables read for the credentials.
+    fn keys(name: &str) -> Option<String> {
+        match name {
+            // The account key must be base64, as Azure's is: "test-key".
+            AZBLOB_ACCOUNT_KEY => Some("dGVzdC1rZXk=".to_owned()),
+            S3_ACCESS_KEY | S3_SECRET_KEY => Some("test-value".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn azblob(endpoint: Option<&str>) -> Remote {
+        Remote::Azblob {
+            account: "account".into(),
+            container: "container".into(),
+            endpoint: endpoint.map(str::to_owned),
+            prefix: None,
+            account_key_env: None,
+            sas_token_env: None,
+        }
+    }
+
+    #[test]
+    fn azblob_without_an_endpoint_starts_from_the_account_alone() {
+        assert!(connect(&azblob(None), &keys).is_ok());
+    }
+
+    #[test]
+    fn azblob_with_an_emulator_endpoint_starts() {
+        let remote = azblob(Some("http://127.0.0.1:10000/devstoreaccount1"));
+        assert!(connect(&remote, &keys).is_ok());
+    }
+
+    #[test]
+    fn s3_with_an_endpoint_and_no_region_starts_with_auto() {
+        let remote = Remote::S3 {
+            bucket: "b".into(),
+            prefix: None,
+            region: None,
+            endpoint: Some("http://127.0.0.1:9000".into()),
+            access_key_env: None,
+            secret_key_env: None,
+            session_token_env: None,
+        };
+        assert!(connect(&remote, &keys).is_ok());
+    }
+
+    #[test]
+    fn s3_with_neither_endpoint_nor_region_names_aws_region() {
+        let remote = Remote::S3 {
+            bucket: "b".into(),
+            prefix: None,
+            region: None,
+            endpoint: None,
+            access_key_env: None,
+            secret_key_env: None,
+            session_token_env: None,
+        };
+        let text = connect(&remote, &keys).expect_err("no region").to_string();
+        assert!(text.contains("AWS_REGION"), "{text}");
+    }
+
+    #[test]
+    fn gdrive_with_a_folder_and_a_token_starts() {
+        let remote = Remote::Gdrive {
+            folder: "docs".into(),
+            access_token_env: None,
+        };
+        let env = |name: &str| (name == GDRIVE_ACCESS_TOKEN).then(|| "test-value".to_owned());
+        assert!(connect(&remote, &env).is_ok());
     }
 }

@@ -273,6 +273,7 @@ fn the_azure_source_over_a_local_server_meets_the_source_contract() {
     let remote = Remote::Azblob {
         account: "account".into(),
         container: "container".into(),
+        endpoint: None,
         prefix: None,
         account_key_env: None,
         sas_token_env: None,
@@ -323,6 +324,7 @@ fn an_azure_listing_that_fails_on_a_later_page_is_an_error() {
     let remote = Remote::Azblob {
         account: "account".into(),
         container: "container".into(),
+        endpoint: None,
         prefix: None,
         account_key_env: None,
         sas_token_env: None,

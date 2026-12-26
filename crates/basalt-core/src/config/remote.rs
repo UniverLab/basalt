@@ -1,5 +1,5 @@
 //! `[source]` of a remote `type` (`s3`, `azblob`, `gdrive`): the keys each one takes, the
-//! variable names that hold its secrets, and the address rule of an S3 endpoint.
+//! variable names that hold its secrets, and the address rule of an endpoint.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -26,6 +26,7 @@ pub fn keys(kind: &str) -> Vec<&'static str> {
         "azblob" => &[
             "account",
             "container",
+            "endpoint",
             "prefix",
             "account_key_env",
             "sas_token_env",
@@ -38,29 +39,19 @@ pub fn keys(kind: &str) -> Vec<&'static str> {
 /// Reads the keys of a remote `type` into its settings.
 pub fn read(path: &Path, table: &Table, kind: &str) -> Result<Remote> {
     match kind {
-        "s3" => {
-            let endpoint = text(path, "source", table, "endpoint")?;
-            if let Some(url) = &endpoint {
-                if !endpoint_allowed(url) {
-                    return Err(fail(
-                        path,
-                        "[source] endpoint must be https, or http on localhost, 127.0.0.0/8 or ::1",
-                    ));
-                }
-            }
-            Ok(Remote::S3 {
-                bucket: required(path, table, kind, "bucket")?,
-                prefix: text(path, "source", table, "prefix")?,
-                region: text(path, "source", table, "region")?,
-                endpoint,
-                access_key_env: env_name(path, table, "access_key_env")?,
-                secret_key_env: env_name(path, table, "secret_key_env")?,
-                session_token_env: env_name(path, table, "session_token_env")?,
-            })
-        }
+        "s3" => Ok(Remote::S3 {
+            bucket: required(path, table, kind, "bucket")?,
+            prefix: text(path, "source", table, "prefix")?,
+            region: text(path, "source", table, "region")?,
+            endpoint: endpoint_setting(path, table)?,
+            access_key_env: env_name(path, table, "access_key_env")?,
+            secret_key_env: env_name(path, table, "secret_key_env")?,
+            session_token_env: env_name(path, table, "session_token_env")?,
+        }),
         "azblob" => Ok(Remote::Azblob {
             account: required(path, table, kind, "account")?,
             container: required(path, table, kind, "container")?,
+            endpoint: endpoint_setting(path, table)?,
             prefix: text(path, "source", table, "prefix")?,
             account_key_env: env_name(path, table, "account_key_env")?,
             sas_token_env: env_name(path, table, "sas_token_env")?,
@@ -75,6 +66,20 @@ pub fn read(path: &Path, table: &Table, kind: &str) -> Result<Remote> {
 fn required(path: &Path, table: &Table, kind: &str, key: &str) -> Result<String> {
     text(path, "source", table, key)?
         .ok_or_else(|| fail(path, format!("[source] {key} is required for type {kind}")))
+}
+
+/// The `endpoint` of an S3 or azblob source: https, or http only to this machine.
+fn endpoint_setting(path: &Path, table: &Table) -> Result<Option<String>> {
+    let endpoint = text(path, "source", table, "endpoint")?;
+    if let Some(url) = &endpoint {
+        if !endpoint_allowed(url) {
+            return Err(fail(
+                path,
+                "[source] endpoint must be https, or http on localhost, 127.0.0.0/8 or ::1",
+            ));
+        }
+    }
+    Ok(endpoint)
 }
 
 /// A `*_env` key: the name of a variable, never the secret itself.
@@ -196,6 +201,29 @@ mod tests {
         assert!(!endpoint_allowed("http://127.evil.example"));
         assert!(!endpoint_allowed("ftp://localhost"));
         let text = "[source]\ntype = \"s3\"\nbucket = \"b\"\nendpoint = \"http://example.com\"\n";
+        assert!(refused(text).contains("endpoint must be https"));
+    }
+
+    #[test]
+    fn azblob_takes_an_emulator_endpoint_with_its_account_path() {
+        let text =
+            "[source]\ntype = \"azblob\"\naccount = \"devstoreaccount1\"\ncontainer = \"c\"\n\
+                    endpoint = \"http://127.0.0.1:10000/devstoreaccount1\"\n";
+        match source_of(text).remote {
+            Some(Remote::Azblob { endpoint, .. }) => {
+                assert_eq!(
+                    endpoint.as_deref(),
+                    Some("http://127.0.0.1:10000/devstoreaccount1")
+                );
+            }
+            other => panic!("expected an azblob remote, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn azblob_refuses_a_plain_http_endpoint_off_this_machine() {
+        let text = "[source]\ntype = \"azblob\"\naccount = \"a\"\ncontainer = \"c\"\n\
+                    endpoint = \"http://example.com\"\n";
         assert!(refused(text).contains("endpoint must be https"));
     }
 }

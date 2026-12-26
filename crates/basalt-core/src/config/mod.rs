@@ -172,6 +172,9 @@ pub enum Remote {
         account: String,
         /// The container holding the files.
         container: String,
+        /// The endpoint, when not the account's blob address.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
         /// The prefix.
         #[serde(skip_serializing_if = "Option::is_none")]
         prefix: Option<String>,
