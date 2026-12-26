@@ -41,6 +41,14 @@ fn template_offers_a_page_script_for_ocr() {
 }
 
 #[test]
+fn template_names_the_four_source_types() {
+    assert!(TEMPLATE.contains(
+        "# type = \"local\"                  # local, s3, azblob or gdrive; see docs/reference/config.md"
+    ));
+    assert!(!TEMPLATE.contains("only local for now"));
+}
+
+#[test]
 fn an_empty_file_is_the_defaults() {
     let dir = write_config("");
     assert_eq!(config::load(dir.path()).expect("valid"), Config::default());

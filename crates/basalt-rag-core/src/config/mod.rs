@@ -46,7 +46,7 @@ pub const TEMPLATE: &str = "\
 # so an empty file works too. Each commented line shows the default it stands for.
 
 [source]
-# type = \"local\"                  # where the files come from; only local for now
+# type = \"local\"                  # local, s3, azblob or gdrive; see docs/reference/config.md
 # respect_gitignore = false        # true also leaves out the files that .gitignore lists
 # watch = true                     # false leaves this collection out of `watch` and `mcp`
 

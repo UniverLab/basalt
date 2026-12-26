@@ -449,7 +449,7 @@ fn cmd_init(path: Option<PathBuf>, name: Option<&str>) -> Result<()> {
     };
     match outcome {
         InitOutcome::Created { root } => println!(
-            "Created basalt.toml and .basalt/ in {}.\n{registration}\nNext: run `basalt-rag sync` to index the Markdown and text files in this folder.",
+            "Created basalt.toml and .basalt/ in {}.\n{registration}\nNext: run `basalt-rag sync` to index the Markdown, text and PDF files in this folder.",
             root.display()
         ),
         InitOutcome::AlreadyExists { root } => println!(

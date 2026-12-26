@@ -54,6 +54,17 @@ fn collection(base: &Path, home: &Path, name: &str, note: &str) -> PathBuf {
 }
 
 #[test]
+fn init_next_step_names_pdf_files() {
+    let base = TempDir::new().expect("temp dir");
+    let home = TempDir::new().expect("home");
+    let folder = base.path().join("papers");
+    fs::create_dir_all(&folder).expect("folder");
+    let output = bin(&folder, home.path(), &["init"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("to index the Markdown, text and PDF files in this folder."));
+}
+
+#[test]
 fn the_name_comes_from_the_folder_unless_name_is_given() {
     let base = TempDir::new().expect("temp dir");
     let home = TempDir::new().expect("home");
