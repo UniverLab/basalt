@@ -268,7 +268,7 @@ index = "exact"             # optional: exact (default) or hnsw
 - The address is never written in `basalt.toml`. Set the variable, for example `export BASALT_PG_URL=postgres://user:password@host:5432/db`. A missing variable is an error that names it.
 - Several collections can share one database and schema without mixing: each is keyed by `collection`. Without it, the key is the name the folder is registered under (see [Collections](#collections)), or the folder's name when it is not registered. With `--env prod` the default key gets `@prod` added (`notes@prod`), so two environments of one folder do not share rows. Set `collection` yourself to pick a key; it is used as written, whatever environment is chosen.
 - The first `sync` creates the schema and tables. It needs the `vector` extension and, for search by words, the `unaccent` extension. If the account may not create them, `sync` prints the exact SQL an administrator has to run, and stops.
-- Connections use TLS unless the host is this machine.
+- Connections use TLS unless the host is this machine (`localhost`, an address in 127.0.0.0/8 or `::1`, or a socket). A remote host always uses TLS and checks the server certificate; `sslmode` in the address cannot turn that off.
 - Search by meaning uses the same distance as the SQLite index (`exact`). Search by words uses Postgres full-text search with the `simple` configuration and accents removed, so the results are not guaranteed to match SQLite's exactly.
 - `index = "hnsw"` builds an approximate cosine index for search by meaning. The default `exact` scans every passage, and uses the same distance as SQLite.
 - One sync at a time writes a collection. A second sync of the same collection stops with a busy error.
@@ -459,7 +459,11 @@ model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vec
 # price_per_million_tokens = 0.02  # optional: the cost in US dollars that sync and sync --dry-run estimate
 
 [store]
-type = "sqlite"               # only sqlite for now
+type = "sqlite"               # sqlite (this folder's index) or pgvector (Postgres, see Postgres below)
+# url_env = "BASALT_PG_URL"   # pgvector only: the variable that holds the connection address
+# schema = "basalt"           # pgvector only: letters, digits and _
+# collection = "notes"        # pgvector only: the key of this collection in the shared tables
+# index = "exact"             # pgvector only: exact or hnsw
 
 [retrieve]
 mode = "hybrid"               # words, meaning or hybrid (`query --mode` still sets it per search)
