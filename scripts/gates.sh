@@ -66,8 +66,8 @@ check_lints() {
   cargo clippy --locked --workspace --lib --bins -- -D warnings
   # The workspace build turns every feature on through the command line crate, so the engine
   # is also checked alone, as a program that links it gets it.
-  if [ -d crates/basalt-core ]; then
-    cargo clippy --locked -p basalt-core --lib -- -D warnings || return 1
+  if [ -d crates/basalt-rag-core ]; then
+    cargo clippy --locked -p basalt-rag-core --lib -- -D warnings || return 1
   fi
 }
 
@@ -123,7 +123,7 @@ check_proofs() {
   local out rc
   out=$(mktemp)
   local package=()
-  if [ -d crates/basalt-core ]; then package=(-p basalt-core); fi
+  if [ -d crates/basalt-rag-core ]; then package=(-p basalt-rag-core); fi
   cargo kani "${package[@]}" --lib >"$out" 2>&1
   rc=$?
   cat "$out"
@@ -520,7 +520,7 @@ guard_allow() {
         continue
       fi
       if printf '%s' "$text" | grep -qE "$ALLOW_RE"; then
-        if [ "$BOOTSTRAP" -eq 1 ] && [[ $file =~ ^(crates/basalt-core/)?src/lib\.rs$ ]] &&
+        if [ "$BOOTSTRAP" -eq 1 ] && [[ $file =~ ^(crates/basalt-rag-core/)?src/lib\.rs$ ]] &&
           [ "$text" = '#[allow(unsafe_code)]' ] && [ "$BOOTSTRAP_USED" -eq 0 ]; then
           BOOTSTRAP_USED=1
           say "guards: bootstrap exception ${file}:${line}: the sqlite-vec registration"
@@ -606,7 +606,7 @@ guard_tests() {
     [ -f "$file" ] || continue
     while IFS=$'\t' read -r line text; do
       if printf '%s' "$text" | grep -qE '^[[:space:]]*#\[ignore'; then
-        if [ "$BOOTSTRAP" -eq 1 ] && [[ $file =~ ^(crates/basalt-core/)?tests/model\.rs$ ]] &&
+        if [ "$BOOTSTRAP" -eq 1 ] && [[ $file =~ ^(crates/basalt-rag-core/)?tests/model\.rs$ ]] &&
           [ "$(printf '%s' "$text" | sed 's/^[[:space:]]*//')" = "$MODEL_IGNORE" ] &&
           [ "$MODEL_IGNORE_USED" -eq 0 ]; then
           MODEL_IGNORE_USED=1

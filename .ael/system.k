@@ -2,7 +2,7 @@ import ael
 import ael.impl
 import ael.ref
 
-# basalt architecture. `basalt` is the library: it owns every file under crates/basalt-core/src/, so a new
+# basalt architecture. `basalt` is the library: it owns every file under crates/basalt-rag-core/src/, so a new
 # file falls in it without editing this spec. Its children own narrower globs inside it.
 # The library holds all behaviour and never depends on the command line.
 #
@@ -10,12 +10,12 @@ import ael.ref
 # neither the index, nor the model, nor the command line.
 #
 # External-crate boundaries (rusqlite, reqwest) are not visible to ael, so
-# scripts/gates.sh `architecture` checks them over the `use` lines and paths in crates/basalt-core/src/.
+# scripts/gates.sh `architecture` checks them over the `use` lines and paths in crates/basalt-rag-core/src/.
 # docs/contributing/gates.md states the rule.
 
 ael.Component("basalt") {
     title = "Basalt library"
-    statement = "Turns folders into searchable collections: configuration, sync, query, init and the rest of the library. Owns every file under crates/basalt-core/src/ not claimed by a child."
+    statement = "Turns folders into searchable collections: configuration, sync, query, init and the rest of the library. Owns every file under crates/basalt-rag-core/src/ not claimed by a child."
     forbids = [
         ael.Forbid(ref.component("cli")) {
             reason = "The library holds all behaviour and never depends on the command line."
@@ -127,39 +127,39 @@ impl.Bind(ref.component("cli")) {
 }
 
 impl.Bind(ref.component("basalt")) {
-    owns = [impl.glob("crates/basalt-core/src/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/**")]
 }
 
 impl.Bind(ref.component("text")) {
-    owns = [impl.glob("crates/basalt-core/src/chunk*"), impl.glob("crates/basalt-core/src/fuse*"), impl.glob("crates/basalt-core/src/plan*"), impl.glob("crates/basalt-core/src/plan/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/chunk*"), impl.glob("crates/basalt-rag-core/src/fuse*"), impl.glob("crates/basalt-rag-core/src/plan*"), impl.glob("crates/basalt-rag-core/src/plan/**")]
 }
 
 impl.Bind(ref.component("store")) {
-    owns = [impl.glob("crates/basalt-core/src/index*"), impl.glob("crates/basalt-core/src/vectors*"), impl.glob("crates/basalt-core/src/sqlite_ext*")]
+    owns = [impl.glob("crates/basalt-rag-core/src/index*"), impl.glob("crates/basalt-rag-core/src/vectors*"), impl.glob("crates/basalt-rag-core/src/sqlite_ext*")]
 }
 
 impl.Bind(ref.component("model")) {
-    owns = [impl.glob("crates/basalt-core/src/embed/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/embed/**")]
 }
 
 impl.Bind(ref.component("contract")) {
-    owns = [impl.glob("crates/basalt-core/src/contract*")]
+    owns = [impl.glob("crates/basalt-rag-core/src/contract*")]
 }
 
 impl.Bind(ref.component("retrieve")) {
-    owns = [impl.glob("crates/basalt-core/src/retrieve*")]
+    owns = [impl.glob("crates/basalt-rag-core/src/retrieve*")]
 }
 
 impl.Bind(ref.component("parser")) {
-    owns = [impl.glob("crates/basalt-core/src/parse.rs"), impl.glob("crates/basalt-core/src/pdf/**"), impl.glob("crates/basalt-core/src/isolate.rs")]
+    owns = [impl.glob("crates/basalt-rag-core/src/parse.rs"), impl.glob("crates/basalt-rag-core/src/pdf/**"), impl.glob("crates/basalt-rag-core/src/isolate.rs")]
 }
 
 impl.Bind(ref.component("source")) {
-    owns = [impl.glob("crates/basalt-core/src/scan*")]
+    owns = [impl.glob("crates/basalt-rag-core/src/scan*")]
 }
 
 impl.Bind(ref.component("errors")) {
-    owns = [impl.glob("crates/basalt-core/src/error.rs")]
+    owns = [impl.glob("crates/basalt-rag-core/src/error.rs")]
 }
 
 ael.Component("pgstore") {
@@ -186,7 +186,7 @@ ael.Component("pgstore") {
 }
 
 impl.Bind(ref.component("pgstore")) {
-    owns = [impl.glob("crates/basalt-core/src/pgstore.rs"), impl.glob("crates/basalt-core/src/pgstore/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/pgstore.rs"), impl.glob("crates/basalt-rag-core/src/pgstore/**")]
 }
 
 ael.Component("qdrant") {
@@ -216,7 +216,7 @@ ael.Component("qdrant") {
 }
 
 impl.Bind(ref.component("qdrant")) {
-    owns = [impl.glob("crates/basalt-core/src/qdrant/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/qdrant/**")]
 }
 
 ael.Component("compare") {
@@ -243,7 +243,7 @@ ael.Component("compare") {
 }
 
 impl.Bind(ref.component("compare")) {
-    owns = [impl.glob("crates/basalt-core/src/compare*")]
+    owns = [impl.glob("crates/basalt-rag-core/src/compare*")]
 }
 
 ael.Component("remote") {
@@ -276,7 +276,7 @@ ael.Component("remote") {
 }
 
 impl.Bind(ref.component("remote")) {
-    owns = [impl.glob("crates/basalt-core/src/remote/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/remote/**")]
 }
 
 ael.Component("rerank") {
@@ -306,7 +306,7 @@ ael.Component("rerank") {
 }
 
 impl.Bind(ref.component("rerank")) {
-    owns = [impl.glob("crates/basalt-core/src/rerank/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/rerank/**")]
 }
 
 ael.Component("commands") {
@@ -333,7 +333,7 @@ ael.Component("commands") {
 }
 
 impl.Bind(ref.component("commands")) {
-    owns = [impl.glob("crates/basalt-core/src/commands*.rs")]
+    owns = [impl.glob("crates/basalt-rag-core/src/commands*.rs")]
 }
 
 ael.Component("evaluation") {
@@ -354,7 +354,7 @@ ael.Component("evaluation") {
 }
 
 impl.Bind(ref.component("evaluation")) {
-    owns = [impl.glob("crates/basalt-core/src/eval.rs"), impl.glob("crates/basalt-core/src/matrix/**")]
+    owns = [impl.glob("crates/basalt-rag-core/src/eval.rs"), impl.glob("crates/basalt-rag-core/src/matrix/**")]
 }
 
 ael.Component("compare-command") {

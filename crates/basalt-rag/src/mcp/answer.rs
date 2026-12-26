@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use basalt_core::multi::{collection_hit_json, CollectionHit};
+use basalt_rag_core::multi::{collection_hit_json, CollectionHit};
 
 /// Most passages one answer carries.
 pub const MAX_HITS: usize = 10;
@@ -83,9 +83,9 @@ fn json_size(value: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use basalt_core::chunk::Passage;
-    use basalt_core::index::Entry;
-    use basalt_core::query::{Hit, Mode, Ranks};
+    use basalt_rag_core::chunk::Passage;
+    use basalt_rag_core::index::Entry;
+    use basalt_rag_core::query::{Hit, Mode, Ranks};
 
     fn item(file: &str, text: String) -> CollectionHit {
         CollectionHit {

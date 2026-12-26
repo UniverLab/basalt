@@ -4,20 +4,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use basalt_core::compare::{self, Report, Request};
-use basalt_core::config::{self, read};
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::eval::QA_FILE;
-use basalt_core::index::{index_file, index_path};
-use basalt_core::init::state_dir;
-use basalt_core::query::Models;
-use basalt_core::sync::sync_with_in;
-use basalt_core::{sync_with, Error};
+use basalt_rag_core::compare::{self, Report, Request};
+use basalt_rag_core::config::{self, read};
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::eval::QA_FILE;
+use basalt_rag_core::index::{index_file, index_path};
+use basalt_rag_core::init::state_dir;
+use basalt_rag_core::query::Models;
+use basalt_rag_core::sync::sync_with_in;
+use basalt_rag_core::{sync_with, Error};
 use tempfile::TempDir;
 
 #[cfg(test)]
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../basalt-core/tests/fixtures/bilingual")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../basalt-rag-core/tests/fixtures/bilingual")
 }
 
 /// Copies a folder tree, so each test works on its own temporary collection.
@@ -73,7 +73,7 @@ fn compare_with(
     b: Option<&str>,
     allow: bool,
     max_drop: Option<f64>,
-) -> basalt_core::Result<Report> {
+) -> basalt_rag_core::Result<Report> {
     let qa = fs::read_to_string(dir.join(QA_FILE)).expect("questions");
     let request = Request {
         a: None,

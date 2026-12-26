@@ -16,16 +16,16 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
-use basalt_core::collections::init_collection;
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::embed::{Embedder, EmbedderSource};
-use basalt_core::error::{Error, Result};
-use basalt_core::registry::Registry;
-use basalt_core::sync::sync_with_in;
-use basalt_core::sync_with;
-use basalt_core::Progress;
 use basalt_rag::mcp::answer::MAX_BYTES;
 use basalt_rag::mcp::tools::{self, SearchParams};
+use basalt_rag_core::collections::init_collection;
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::embed::{Embedder, EmbedderSource};
+use basalt_rag_core::error::{Error, Result};
+use basalt_rag_core::registry::Registry;
+use basalt_rag_core::sync::sync_with_in;
+use basalt_rag_core::sync_with;
+use basalt_rag_core::Progress;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -39,7 +39,7 @@ impl EmbedderSource for Fake {
         &mut self,
         _root: &Path,
         _env: Option<&str>,
-        _embed: &basalt_core::config::Embed,
+        _embed: &basalt_rag_core::config::Embed,
         _progress: &mut dyn FnMut(Progress),
     ) -> Result<&mut dyn Embedder> {
         Ok(self

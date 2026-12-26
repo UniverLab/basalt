@@ -1,10 +1,10 @@
 //! `basalt-rag watch`: one watcher thread per registered collection, each printing its
 //! updates. A collection another watcher covers is retried every minute.
 
-use basalt_core::registry::{self, Registry};
-use basalt_core::service;
-use basalt_core::watch;
-use basalt_core::{Error, Result};
+use basalt_rag_core::registry::{self, Registry};
+use basalt_rag_core::service;
+use basalt_rag_core::watch;
+use basalt_rag_core::{Error, Result};
 
 /// Installs the user's service that runs `watch` at logon, and starts it.
 pub fn cmd_install() -> Result<()> {

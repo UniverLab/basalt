@@ -80,7 +80,7 @@ Linux on x86_64 is the system the local model's runtime is downloaded for. The s
 
 ## Project
 
-Basalt has two crates: `basalt-core`, the library that holds all the behaviour, and `basalt-rag`, the command line and the MCP server, which only parse arguments and print.
+Basalt has two crates: `basalt-rag-core`, the library that holds all the behaviour, and `basalt-rag`, the command line and the MCP server, which only parse arguments and print.
 
 ## Contributing
 

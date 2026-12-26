@@ -1,7 +1,7 @@
 //! Unit tests of the command line: the summaries and messages it prints.
 
 use super::*;
-use basalt_core::{Progress, SyncReport};
+use basalt_rag_core::{Progress, SyncReport};
 
 #[test]
 fn summary_counts_and_lists_skipped_files_on_one_line() {

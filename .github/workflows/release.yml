@@ -77,7 +77,7 @@ jobs:
       - name: Check each crate's version on crates.io
         run: |
           version=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/' | tr -d '\r' | xargs)
-          for crate in basalt-core basalt-rag; do
+          for crate in basalt-rag-core basalt-rag; do
             code=$(curl -s -o /dev/null -w '%{http_code}' --retry 3 \
               -A 'basalt-release-check' "https://crates.io/api/v1/crates/${crate}/${version}")
             case "$code" in
@@ -100,7 +100,7 @@ jobs:
       verify-macos: scripts/verify-release.sh
       verify-windows: scripts/verify-release.ps1
       verify-linux-image: debian:12
-      crates: "basalt-core basalt-rag"
+      crates: "basalt-rag-core basalt-rag"
       release-files: "scripts/install.sh scripts/install.ps1"
 
   # Provenance for the binaries, on a real release only. Dry runs attest nothing.

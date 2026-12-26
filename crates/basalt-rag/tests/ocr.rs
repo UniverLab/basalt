@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use basalt_core::commands_consent;
-use basalt_core::config;
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::pdf::child::PdfRunner;
-use basalt_core::prompt::Answer;
-use basalt_core::{init, query, sync_with_runner, Mode, SyncReport};
+use basalt_rag_core::commands_consent;
+use basalt_rag_core::config;
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::pdf::child::PdfRunner;
+use basalt_rag_core::prompt::Answer;
+use basalt_rag_core::{init, query, sync_with_runner, Mode, SyncReport};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
 use tempfile::TempDir;
@@ -357,13 +357,13 @@ fn status_warns_until_the_commands_are_confirmed() {
     let home = TempDir::new().expect("home");
     let root = collection("[parse.commands]\ntxt = [\"cat\", \"{input}\"]\n");
     let _home = use_home(home.path());
-    let warned = |report: &basalt_core::status::Report| {
+    let warned = |report: &basalt_rag_core::status::Report| {
         report
             .problems
             .iter()
             .any(|problem| problem.message.contains("commands not confirmed"))
     };
-    assert!(warned(&basalt_core::status::status_in(
+    assert!(warned(&basalt_rag_core::status::status_in(
         root.path(),
         None,
         home.path()
@@ -373,7 +373,7 @@ fn status_warns_until_the_commands_are_confirmed() {
         Answer::NoTerminal
     })
     .expect("--yes confirms");
-    assert!(!warned(&basalt_core::status::status_in(
+    assert!(!warned(&basalt_rag_core::status::status_in(
         root.path(),
         None,
         home.path()

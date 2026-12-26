@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use basalt_core::compare as env_compare;
-use basalt_core::embed::load_for_collection;
-use basalt_core::eval::QA_FILE;
-use basalt_core::query::Models;
-use basalt_core::{collection_root, Error, Result};
 use basalt_rag::progress::ProgressPrinter;
+use basalt_rag_core::compare as env_compare;
+use basalt_rag_core::embed::load_for_collection;
+use basalt_rag_core::eval::QA_FILE;
+use basalt_rag_core::query::Models;
+use basalt_rag_core::{collection_root, Error, Result};
 
 /// The working directory, as the command line reads it.
 fn cwd() -> Result<PathBuf> {
@@ -41,8 +41,8 @@ pub fn cmd_compare(
         .map_err(|_| Error::Eval("--compare takes two environments".to_owned()))?;
     let root = collection_root(&cwd()?)?;
     let (env_a, env_b) = (env_arg(&a), env_arg(&b));
-    let config_a = basalt_core::config::load_env(&root, env_a)?;
-    let config_b = basalt_core::config::load_env(&root, env_b)?;
+    let config_a = basalt_rag_core::config::load_env(&root, env_a)?;
+    let config_b = basalt_rag_core::config::load_env(&root, env_b)?;
     let qa = read_qa(&root, set)?;
     let mut progress = ProgressPrinter::default();
     // Each side has its own embedder: a side whose index was built with another model must

@@ -1,6 +1,6 @@
 //! Progress of a long step, printed on standard error so that standard output stays clean.
 
-use basalt_core::Progress;
+use basalt_rag_core::Progress;
 
 /// Prints progress to stderr: each download once, and embedding every 5 per cent.
 #[derive(Default)]

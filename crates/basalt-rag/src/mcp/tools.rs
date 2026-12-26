@@ -12,16 +12,16 @@ use serde_json::{json, Value};
 
 use super::answer::{self, Fit};
 use crate::progress::ProgressPrinter;
-use basalt_core::collections::{self, Row};
-use basalt_core::embed::EmbedderSource;
-use basalt_core::error::{Error, Result};
-use basalt_core::multi;
-use basalt_core::pipeline;
-use basalt_core::query::Mode;
-use basalt_core::registry::{self, Registry};
-use basalt_core::rerank::{self, Reranker};
-use basalt_core::summary::sync_summary;
-use basalt_core::Progress;
+use basalt_rag_core::collections::{self, Row};
+use basalt_rag_core::embed::EmbedderSource;
+use basalt_rag_core::error::{Error, Result};
+use basalt_rag_core::multi;
+use basalt_rag_core::pipeline;
+use basalt_rag_core::query::Mode;
+use basalt_rag_core::registry::{self, Registry};
+use basalt_rag_core::rerank::{self, Reranker};
+use basalt_rag_core::summary::sync_summary;
+use basalt_rag_core::Progress;
 
 /// What the agent asks `search` for.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -131,8 +131,8 @@ pub fn search_in(
         .parse::<Mode>()
         .unwrap_or(Mode::Hybrid);
     let filter = match &params.filter {
-        Some(text) => basalt_core::filter::parse(text)?,
-        None => basalt_core::filter::Filter::default(),
+        Some(text) => basalt_rag_core::filter::parse(text)?,
+        None => basalt_rag_core::filter::Filter::default(),
     };
     let mut printer = ProgressPrinter::default();
     let request = multi::Request {
@@ -182,11 +182,11 @@ fn second_pass(name: &str, cwd: &Path) -> Result<(Option<Arc<dyn Reranker>>, boo
     if name == rerank::NONE {
         return Ok((None, false));
     }
-    let home = basalt_core::embed::default_home()?;
+    let home = basalt_rag_core::embed::default_home()?;
     if !rerank::installed(&home) {
         return Ok((None, true));
     }
-    let config_path = cwd.join(basalt_core::config::CONFIG_FILE);
+    let config_path = cwd.join(basalt_rag_core::config::CONFIG_FILE);
     let reranker =
         rerank::shared_for_query(&home, &config_path, name, &rerank::Offline, &mut |_| {})?;
     Ok((Some(reranker), false))
@@ -207,9 +207,9 @@ pub fn sync_in(
     let folder = registry.resolve(name)?.clone();
     let mut printer = ProgressPrinter::default();
     let progress: &mut dyn FnMut(Progress) = &mut |event| printer.print(&event);
-    let embed = basalt_core::config::load_env(&folder, env)?.embed;
+    let embed = basalt_rag_core::config::load_env(&folder, env)?.embed;
     let embedder = source.embedder(&folder, env, &embed, progress)?;
-    let report = basalt_core::sync::sync_with_in(&folder, env, embedder, progress)?;
+    let report = basalt_rag_core::sync::sync_with_in(&folder, env, embedder, progress)?;
     Ok(json!({
         "collection": name,
         "summary": sync_summary(&report),

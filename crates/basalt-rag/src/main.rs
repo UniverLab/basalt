@@ -19,22 +19,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-use basalt_core::canopy;
-use basalt_core::chunk::Passage;
-use basalt_core::embed::{load_for_collection, FreshLoader};
-use basalt_core::eval;
-use basalt_core::import;
-use basalt_core::registry::{self, Registry};
-use basalt_core::rerank;
-use basalt_core::summary::{plural, sync_summary};
-use basalt_core::{
-    collection_root, collections, error_json, multi, problem_error_json, to_json, CollectionHit,
-    Error, Freshness, InitOutcome, Mode, Result,
-};
 use basalt_rag::mcp::config::{config_text, Client};
 use basalt_rag::mcp::{serve_stdio, CachedLoader};
 use basalt_rag::progress::ProgressPrinter;
 use basalt_rag::prompt::ask;
+use basalt_rag_core::canopy;
+use basalt_rag_core::chunk::Passage;
+use basalt_rag_core::embed::{load_for_collection, FreshLoader};
+use basalt_rag_core::eval;
+use basalt_rag_core::import;
+use basalt_rag_core::registry::{self, Registry};
+use basalt_rag_core::rerank;
+use basalt_rag_core::summary::{plural, sync_summary};
+use basalt_rag_core::{
+    collection_root, collections, error_json, multi, problem_error_json, to_json, CollectionHit,
+    Error, Freshness, InitOutcome, Mode, Result,
+};
 mod compare_cmd;
 mod matrix_cmd;
 mod skill;
@@ -351,7 +351,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Config { json, env } => {
             cmd_config(json, env.as_deref()).map(|()| ExitCode::SUCCESS)
         }
-        Command::InternalPdfExtract { path } => basalt_core::pdf::child::run_child(&path)
+        Command::InternalPdfExtract { path } => basalt_rag_core::pdf::child::run_child(&path)
             .map_err(Error::Internal)
             .map(|()| ExitCode::SUCCESS),
         Command::Query {
@@ -470,11 +470,11 @@ fn cmd_sync(
     let root = collection_root(&cwd()?)?;
     check_env([root.as_path()], env)?;
     if dry_run {
-        let preview = basalt_core::preview::preview(&root, env)?;
+        let preview = basalt_rag_core::preview::preview(&root, env)?;
         if json {
-            println!("{}", basalt_core::preview::to_json(&preview));
+            println!("{}", basalt_rag_core::preview::to_json(&preview));
         } else {
-            print!("{}", basalt_core::preview::describe(&preview));
+            print!("{}", basalt_rag_core::preview::describe(&preview));
         }
         return Ok(());
     }
@@ -483,9 +483,9 @@ fn cmd_sync(
         eprintln!("Registered {} as {name}.", root.display());
     }
     let mut progress = ProgressPrinter::default();
-    let config = basalt_core::config::load_env(&root, env)?;
+    let config = basalt_rag_core::config::load_env(&root, env)?;
     rerank::fetch_for_command(&root, &config.retrieve, &mut |event| progress.print(&event))?;
-    let report = basalt_core::sync::sync_in_approved(
+    let report = basalt_rag_core::sync::sync_in_approved(
         &root,
         env,
         yes,
@@ -505,10 +505,10 @@ fn cmd_sync(
 fn cmd_cache(action: Option<CacheAction>) -> Result<()> {
     let root = collection_root(&cwd()?)?;
     match action {
-        None => print!("{}", basalt_core::cache_report::describe_sizes(&root)?),
+        None => print!("{}", basalt_rag_core::cache_report::describe_sizes(&root)?),
         Some(CacheAction::Prune) => {
-            let freed = basalt_core::cache_report::prune(&root)?;
-            println!("{}", basalt_core::cache_report::describe_prune(freed));
+            let freed = basalt_rag_core::cache_report::prune(&root)?;
+            println!("{}", basalt_rag_core::cache_report::describe_prune(freed));
         }
     }
     Ok(())
@@ -533,7 +533,7 @@ fn cmd_import(yes: bool, dry_run: bool) -> Result<()> {
         if yes || confirm()? {
             let outcomes = import::apply(&plan, &mut registry, &mut |root| {
                 let mut printer = ProgressPrinter::default();
-                basalt_core::sync::sync_in_approved(
+                basalt_rag_core::sync::sync_in_approved(
                     root,
                     None,
                     false,
@@ -570,24 +570,24 @@ fn confirm() -> Result<bool> {
 
 fn cmd_config(json: bool, env: Option<&str>) -> Result<()> {
     let root = collection_root(&cwd()?)?;
-    let config = basalt_core::config::load_env(&root, env)?;
+    let config = basalt_rag_core::config::load_env(&root, env)?;
     if json {
-        println!("{}", basalt_core::config::render::json(&config)?);
+        println!("{}", basalt_rag_core::config::render::json(&config)?);
     } else {
-        print!("{}", basalt_core::config::render::text(&config)?);
+        print!("{}", basalt_rag_core::config::render::text(&config)?);
     }
     Ok(())
 }
 
 fn cmd_status(json: bool, env: Option<&str>) -> Result<ExitCode> {
     let root = collection_root(&cwd()?)?;
-    let home = basalt_core::embed::default_home()?;
-    let report = basalt_core::status::status_in(&root, env, &home);
+    let home = basalt_rag_core::embed::default_home()?;
+    let report = basalt_rag_core::status::status_in(&root, env, &home);
     if json {
         println!("{}", report.to_json());
     } else {
         print!("{}", report.render());
-        println!("{}", basalt_core::service::watch_status(&root));
+        println!("{}", basalt_rag_core::service::watch_status(&root));
     }
     Ok(ExitCode::from(report.exit_code()))
 }
@@ -605,8 +605,8 @@ fn cmd_query(search: &Search) -> Result<ExitCode> {
             .unwrap_or(Mode::Hybrid),
     };
     let filter = match &search.filter {
-        Some(text) => basalt_core::filter::parse(text)?,
-        None => basalt_core::filter::Filter::default(),
+        Some(text) => basalt_rag_core::filter::parse(text)?,
+        None => basalt_rag_core::filter::Filter::default(),
     };
     let printer = RefCell::new(ProgressPrinter::default());
     let reranker = rerank::for_command(
@@ -681,7 +681,7 @@ fn check_env<'a>(folders: impl IntoIterator<Item = &'a Path>, env: Option<&str>)
     }
     let mut first_error = None;
     for folder in folders.into_iter().filter(|folder| folder.is_dir()) {
-        match basalt_core::config::load_env(folder, env) {
+        match basalt_rag_core::config::load_env(folder, env) {
             Ok(_) => return Ok(()),
             Err(err) => {
                 first_error.get_or_insert(err);
@@ -703,7 +703,7 @@ fn cmd_eval(
     check_env([root.as_path()], env)?;
     let qa = compare_cmd::read_qa(&root, set)?;
     let mut progress = ProgressPrinter::default();
-    let config = basalt_core::config::load_env(&root, env)?;
+    let config = basalt_rag_core::config::load_env(&root, env)?;
     let mut embedder = load_for_collection(&root, env, &config.embed, &mut |event| {
         progress.print(&event)
     })?;

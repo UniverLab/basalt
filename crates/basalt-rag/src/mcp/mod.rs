@@ -19,10 +19,10 @@ use serde_json::Value;
 /// What a tool handler returns to the protocol.
 type ToolResult = std::result::Result<CallToolResult, McpError>;
 
-use basalt_core::embed::{load_for_collection, Embedder, EmbedderSource};
-use basalt_core::error::{Error, Result as Outcome};
-use basalt_core::query::error_json;
-use basalt_core::Progress;
+use basalt_rag_core::embed::{load_for_collection, Embedder, EmbedderSource};
+use basalt_rag_core::error::{Error, Result as Outcome};
+use basalt_rag_core::query::error_json;
+use basalt_rag_core::Progress;
 use tools::{SearchParams, SyncParams};
 
 const COLLECTIONS_DESCRIPTION: &str = "Lists the document collections on this computer: each one's name, folder, how many files and passages its index holds, and when it was last synced. Call it first when you do not know which collection holds the answer. The names it returns are what `search` takes in `collections`. Use it to see whether a collection is missing or out of date before you search it.";
@@ -53,7 +53,7 @@ impl EmbedderSource for CachedLoader {
         &mut self,
         root: &Path,
         env: Option<&str>,
-        embed: &basalt_core::config::Embed,
+        embed: &basalt_rag_core::config::Embed,
         progress: &mut dyn FnMut(Progress),
     ) -> Outcome<&mut dyn Embedder> {
         let model = embed.model.clone();
@@ -206,7 +206,9 @@ pub fn serve_stdio(
 fn start_watchers(env: Option<&str>) {
     let env = env.map(str::to_owned);
     // The fleet runs until the process ends; its thread is not joined.
-    std::thread::spawn(move || basalt_core::watch::run_fleet(&[], env.as_deref(), print_to_stderr));
+    std::thread::spawn(move || {
+        basalt_rag_core::watch::run_fleet(&[], env.as_deref(), print_to_stderr)
+    });
 }
 
 fn print_to_stderr(line: String) {

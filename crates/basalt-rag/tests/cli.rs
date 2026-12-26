@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use basalt_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::embed::fake::FakeEmbedder;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -43,10 +43,10 @@ fn stderr(output: &Output) -> String {
 #[cfg(test)]
 fn collection_with_note(note: &str) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
-    basalt_core::init(dir.path()).expect("init");
+    basalt_rag_core::init(dir.path()).expect("init");
     fs::create_dir_all(dir.path().join("notes")).expect("notes folder");
     fs::write(dir.path().join("notes/a.md"), note).expect("note written");
-    basalt_core::sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    basalt_rag_core::sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
     dir
 }
 
@@ -225,13 +225,13 @@ fn status_json_has_version_one_and_the_same_verdict_as_the_text() {
 #[cfg(test)]
 fn configured_collection(config: &str, notes: &[&str]) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
-    basalt_core::init(dir.path()).expect("init");
+    basalt_rag_core::init(dir.path()).expect("init");
     fs::write(dir.path().join("basalt.toml"), config).expect("config written");
     fs::create_dir_all(dir.path().join("notes")).expect("notes folder");
     for (n, note) in notes.iter().enumerate() {
         fs::write(dir.path().join(format!("notes/n{n}.md")), note).expect("note written");
     }
-    basalt_core::sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    basalt_rag_core::sync_with(dir.path(), &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
     dir
 }
 
@@ -321,7 +321,7 @@ fn query_with_an_unknown_env_is_refused_by_name_before_any_work() {
 #[test]
 fn query_env_reads_only_its_own_index() {
     let dir = TempDir::new().expect("temp dir");
-    basalt_core::init(dir.path()).expect("init");
+    basalt_rag_core::init(dir.path()).expect("init");
     fs::write(
         dir.path().join("basalt.toml"),
         "[env.lab.store]\ntype = \"sqlite\"\n",
@@ -329,7 +329,7 @@ fn query_env_reads_only_its_own_index() {
     .expect("config written");
     fs::create_dir_all(dir.path().join("notes")).expect("notes folder");
     fs::write(dir.path().join("notes/a.md"), "The gearbox needs oil.\n").expect("note");
-    basalt_core::sync::sync_with_in(
+    basalt_rag_core::sync::sync_with_in(
         dir.path(),
         Some("lab"),
         &mut FakeEmbedder::new(),
@@ -400,24 +400,24 @@ fn eval_with_an_unknown_env_is_refused_before_the_questions_are_read() {
 /// The text of the first passage that `query "gearbox oil"` finds in `mode`, in the library
 /// with the fake embedder, so no model is downloaded. `config` is the file's text.
 #[cfg(test)]
-fn first_passage(config: &str, mode: basalt_core::query::Mode) -> String {
+fn first_passage(config: &str, mode: basalt_rag_core::query::Mode) -> String {
     let dir = configured_collection(
         config,
         &["gearbox oil gearbox oil gearbox oil\n", "gearbox oil\n"],
     );
     let mut fake = FakeEmbedder::new();
-    let embedder: Option<&mut dyn basalt_core::embed::Embedder> = match mode {
-        basalt_core::query::Mode::Words => None,
+    let embedder: Option<&mut dyn basalt_rag_core::embed::Embedder> = match mode {
+        basalt_rag_core::query::Mode::Words => None,
         _ => Some(&mut fake),
     };
-    let hits = basalt_core::query::query_in(dir.path(), None, "gearbox oil", mode, 1, embedder)
+    let hits = basalt_rag_core::query::query_in(dir.path(), None, "gearbox oil", mode, 1, embedder)
         .expect("query");
     hits[0].entry.passage.text.clone()
 }
 
 #[test]
 fn alpha_in_basalt_toml_sets_the_weight_of_meaning_in_hybrid_search() {
-    use basalt_core::query::Mode;
+    use basalt_rag_core::query::Mode;
     let words = first_passage("", Mode::Words);
     let meaning = first_passage("", Mode::Meaning);
     assert_ne!(

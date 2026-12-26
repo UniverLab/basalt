@@ -1,0 +1,66 @@
+[package]
+name = "basalt-rag-core"
+description = "The Basalt engine: turns a folder of notes into a searchable collection, for any program that links it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = true
+
+[lib]
+name = "basalt_rag_core"
+path = "src/lib.rs"
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+ignore = "0.4"
+sqlite-vec = "=0.1.9"
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+dirs = "6"
+lopdf = { version = "0.45", default-features = false }
+# Qdrant store: the server address is checked as a URL (the check stays built in: config parsing reads it).
+url = "2.5"
+# YAML block at the top of Markdown files: the fields a `query --where` filters by.
+yaml-rust2 = "0.13"
+# File system events for watching: only a wake-up, the sync decides what changed.
+notify = "8"
+toml_edit = "0.22"
+# Postgres store: synchronous client, TLS through the rustls the HTTP client already uses.
+postgres = { version = "0.19", optional = true }
+postgres_rustls = { version = "0.1", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+# Remote sources (s3, azblob, gdrive): only the services the spec names.
+tokio = { version = "1", features = ["rt"], optional = true }
+opendal = { version = "0.60", default-features = false, features = ["http-transport-reqwest", "executors-tokio", "reqsign-rustcrypto"], optional = true }
+
+# ONNX Runtime. On Linux it is loaded at run time from ~/.basalt (never linked),
+# so the binary stays small and runs on glibc 2.35. Elsewhere ort fetches its own build.
+[target.'cfg(target_os = "linux")'.dependencies]
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "api-24"] }
+
+[features]
+# Remote sources, off by default: each is one cloud service (`[source] type`).
+source-s3 = ["dep:opendal", "dep:tokio", "opendal/services-s3"]
+source-azblob = ["dep:opendal", "dep:tokio", "opendal/services-azblob"]
+source-gdrive = ["dep:opendal", "dep:tokio", "opendal/services-gdrive"]
+# Remote stores, off by default: each is one server (`[store] type`).
+store-pgvector = ["dep:postgres", "dep:postgres_rustls", "dep:rustls", "dep:rustls-native-certs"]
+store-qdrant = []
+# Runs the Store contract suite against a live Postgres (tests/pg_live.rs); CI turns it on.
+live-stores = ["store-pgvector", "store-qdrant"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

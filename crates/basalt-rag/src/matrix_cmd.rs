@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use basalt_core::eval::QA_FILE;
-use basalt_core::{collection_root, Error, Result};
 use basalt_rag::progress::ProgressPrinter;
 use basalt_rag::prompt::ask;
+use basalt_rag_core::eval::QA_FILE;
+use basalt_rag_core::{collection_root, Error, Result};
 
 /// The working directory, as the command line reads it.
 fn cwd() -> Result<PathBuf> {
@@ -25,10 +25,10 @@ pub struct MatrixOptions {
 }
 
 pub fn cmd_matrix(options: MatrixOptions, env: Option<&str>) -> Result<()> {
-    use basalt_core::matrix::cli::{describe, rendered, run_command, write_winner, Request};
+    use basalt_rag_core::matrix::cli::{describe, rendered, run_command, write_winner, Request};
     let root = collection_root(&cwd()?)?;
     // Loading the settings refuses an unknown environment, with the names that exist.
-    basalt_core::config::load_env(&root, env)?;
+    basalt_rag_core::config::load_env(&root, env)?;
     let path = match options.set {
         Some(path) => cwd()?.join(path),
         None => root.join(QA_FILE),

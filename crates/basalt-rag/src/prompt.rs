@@ -3,7 +3,7 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use basalt_core::prompt::{Answer, Prompt};
+use basalt_rag_core::prompt::{Answer, Prompt};
 
 /// Shows `prompt` on the terminal and reads the answer. Without a terminal nothing is shown
 /// and the answer is [`Answer::NoTerminal`]; a yes is `y` or `yes` in any case.

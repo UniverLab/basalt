@@ -935,7 +935,7 @@ fn every_file_of_src_with_a_proof_runs_the_proofs() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     let root = manifest.join("../..");
-    rust_files_under(&root.join("crates/basalt-core/src"), &mut files);
+    rust_files_under(&root.join("crates/basalt-rag-core/src"), &mut files);
     files.retain(|path| {
         fs::read_to_string(path)
             .unwrap_or_default()
@@ -943,7 +943,7 @@ fn every_file_of_src_with_a_proof_runs_the_proofs() {
     });
     assert!(
         !files.is_empty(),
-        "no proof found under crates/basalt-core/src/"
+        "no proof found under crates/basalt-rag-core/src/"
     );
     for path in files {
         let rel = path

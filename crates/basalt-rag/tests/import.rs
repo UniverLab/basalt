@@ -7,10 +7,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::import::{apply, describe, estimate, plan, Item, Outcome, HEADER, NEXT_STEP};
-use basalt_core::registry::Registry;
-use basalt_core::{sync_with, Error, Result, SyncReport};
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::import::{apply, describe, estimate, plan, Item, Outcome, HEADER, NEXT_STEP};
+use basalt_rag_core::registry::Registry;
+use basalt_rag_core::{sync_with, Error, Result, SyncReport};
 use tempfile::TempDir;
 
 /// A Canopy data folder whose config lists `dirs`, with an optional `ragignore`.

@@ -50,15 +50,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked -p basalt-core --features live-stores --test pg_live
-      - run: cargo test --locked -p basalt-core --features live-stores --test qdrant_live
+      - run: cargo test --locked -p basalt-rag-core --features live-stores --test pg_live
+      - run: cargo test --locked -p basalt-rag-core --features live-stores --test qdrant_live
 
   example:
-    # The engine without the command line: basalt-core's search example runs on a temporary folder.
+    # The engine without the command line: basalt-rag-core's search example runs on a temporary folder.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo run --locked -p basalt-core --example search
+      - run: cargo run --locked -p basalt-rag-core --example search

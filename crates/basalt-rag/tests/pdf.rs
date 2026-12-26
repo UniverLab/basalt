@@ -14,9 +14,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::pdf::child::PdfRunner;
-use basalt_core::{
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::pdf::child::PdfRunner;
+use basalt_rag_core::{
     init, query, sync_with_runner, to_json, Answer, CollectionHit, Hit, Mode, SyncReport,
 };
 use lopdf::content::{Content, Operation};

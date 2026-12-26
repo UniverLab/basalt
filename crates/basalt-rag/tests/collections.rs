@@ -14,8 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::index::index_path;
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::index::index_path;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -49,7 +49,7 @@ fn collection(base: &Path, home: &Path, name: &str, note: &str) -> PathBuf {
     fs::write(folder.join("note.md"), note).expect("note");
     let output = bin(&folder, home, &["init", "--name", name]);
     assert!(output.status.success(), "init: {}", stderr(&output));
-    basalt_core::sync_with(&folder, &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
+    basalt_rag_core::sync_with(&folder, &mut FakeEmbedder::new(), &mut |_| {}).expect("sync");
     folder
 }
 

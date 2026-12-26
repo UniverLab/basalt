@@ -4,25 +4,25 @@
 use std::fs;
 use std::path::Path;
 
-use basalt_core::collections::init_collection;
-use basalt_core::config;
-use basalt_core::embed::fake::FakeEmbedder;
-use basalt_core::embed::fetch::models_dir;
-use basalt_core::embed::EmbedderSource;
-use basalt_core::eval::{self, QA_FILE};
-use basalt_core::filter::Filter;
-use basalt_core::query::{query_with, Hit, Mode, Models};
-use basalt_core::registry::Registry;
-use basalt_core::rerank::onnx::{assemble, Specials, MAX_TOKENS, QUESTION_MAX};
-use basalt_core::rerank::{self, fake::FakeReranker, Reranker, MODEL_NAME, NONE, RERANKERS};
-use basalt_core::sync_with;
-use basalt_core::Progress;
 use basalt_rag::mcp::tools::{self, SearchParams};
+use basalt_rag_core::collections::init_collection;
+use basalt_rag_core::config;
+use basalt_rag_core::embed::fake::FakeEmbedder;
+use basalt_rag_core::embed::fetch::models_dir;
+use basalt_rag_core::embed::EmbedderSource;
+use basalt_rag_core::eval::{self, QA_FILE};
+use basalt_rag_core::filter::Filter;
+use basalt_rag_core::query::{query_with, Hit, Mode, Models};
+use basalt_rag_core::registry::Registry;
+use basalt_rag_core::rerank::onnx::{assemble, Specials, MAX_TOKENS, QUESTION_MAX};
+use basalt_rag_core::rerank::{self, fake::FakeReranker, Reranker, MODEL_NAME, NONE, RERANKERS};
+use basalt_rag_core::sync_with;
+use basalt_rag_core::Progress;
 use tempfile::TempDir;
 
 #[cfg(test)]
 fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../basalt-core/tests/fixtures/bilingual")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../basalt-rag-core/tests/fixtures/bilingual")
 }
 
 #[cfg(test)]
@@ -234,7 +234,7 @@ fn eval_has_a_reranked_row_only_when_the_second_pass_is_on() {
 
 #[cfg(test)]
 /// Answers every embedding request with the fake embedder.
-struct Fake(Option<Box<dyn basalt_core::embed::Embedder>>);
+struct Fake(Option<Box<dyn basalt_rag_core::embed::Embedder>>);
 
 #[cfg(test)]
 impl EmbedderSource for Fake {
@@ -244,7 +244,7 @@ impl EmbedderSource for Fake {
         _env: Option<&str>,
         _embed: &config::Embed,
         _progress: &mut dyn FnMut(Progress),
-    ) -> basalt_core::Result<&mut dyn basalt_core::embed::Embedder> {
+    ) -> basalt_rag_core::Result<&mut dyn basalt_rag_core::embed::Embedder> {
         Ok(self
             .0
             .get_or_insert_with(|| Box::new(FakeEmbedder::new()))
