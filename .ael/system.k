@@ -218,3 +218,30 @@ ael.Component("qdrant") {
 impl.Bind(ref.component("qdrant")) {
     owns = [impl.glob("src/qdrant/**")]
 }
+
+ael.Component("compare") {
+    parent = ref.component("basalt")
+    title = "Environment comparison"
+    statement = "`eval --compare`: the same questions over two environments, the difference of their numbers, and the refusal when the two are not built alike. Reaches the stores through the pipeline and the search only."
+    forbids = [
+        ael.Forbid(ref.component("store")) {
+            reason = "The comparison opens stores through the pipeline; it never uses the SQLite index directly."
+        }
+        ael.Forbid(ref.component("model")) {
+            reason = "The comparison receives its embedder from its caller; it never loads the model."
+        }
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "The comparison reads stores through the Store contract, never a specific one."
+        }
+        ael.Forbid(ref.component("qdrant")) {
+            reason = "The comparison reads stores through the Store contract, never a specific one."
+        }
+        ael.Forbid(ref.component("cli")) {
+            reason = "The library holds all behaviour and never depends on the command line."
+        }
+    ]
+}
+
+impl.Bind(ref.component("compare")) {
+    owns = [impl.glob("src/compare*")]
+}

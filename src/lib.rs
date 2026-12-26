@@ -20,6 +20,7 @@ pub mod chunk;
 pub mod collections;
 pub mod commands;
 pub mod commands_consent;
+pub mod compare;
 pub mod config;
 pub mod consent;
 pub mod contract;

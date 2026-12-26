@@ -22,7 +22,7 @@ use std::time::SystemTime;
 use basalt_rag::canopy;
 use basalt_rag::chunk::Passage;
 use basalt_rag::embed::{load_for_collection, FreshLoader};
-use basalt_rag::eval::{self, QA_FILE};
+use basalt_rag::eval;
 use basalt_rag::import;
 use basalt_rag::mcp::config::{config_text, Client};
 use basalt_rag::mcp::{serve_stdio, CachedLoader};
@@ -34,6 +34,7 @@ use basalt_rag::{
     collection_root, collections, error_json, multi, problem_error_json, sync, to_json,
     CollectionHit, Error, Freshness, InitOutcome, Mode, Result,
 };
+mod compare_cmd;
 mod matrix_cmd;
 mod watch_cmd;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -208,7 +209,7 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         env: Option<String>,
         /// Measure every combination of [eval.matrix] and name the winner
-        #[arg(long, conflicts_with_all = ["failures", "min_recall"])]
+        #[arg(long, conflicts_with_all = ["failures", "min_recall", "compare"])]
         matrix: bool,
         /// With --matrix: run more than 64 combinations, up to this number
         #[arg(long, value_name = "N", requires = "matrix", value_parser = parse_limit)]
@@ -216,6 +217,22 @@ enum Command {
         /// With --matrix: save the winner's settings into basalt.toml
         #[arg(long, requires = "matrix")]
         write: bool,
+        /// Run the questions over two environments and report the difference: `local` is the
+        /// settings outside any environment. Changes neither index.
+        #[arg(
+            long,
+            value_names = ["A", "B"],
+            num_args = 2,
+            conflicts_with_all = ["failures", "min_recall", "matrix", "env", "max_combinations", "write"]
+        )]
+        compare: Option<Vec<String>>,
+        /// With --compare: compare indexes that were not built alike, and say what differs
+        #[arg(long, requires = "compare", conflicts_with = "max_drop")]
+        allow_different: bool,
+        /// With --compare: fail (exit 1) when nDCG@k of the second is lower than the first by more
+        /// than this value
+        #[arg(long, value_name = "DROP", requires = "compare")]
+        max_drop: Option<f64>,
     },
     /// Serve the collections to an agent over MCP (standard input and output), or print the
     /// configuration to paste for a client with `--config`
@@ -357,8 +374,13 @@ fn run(command: Command) -> Result<ExitCode> {
             matrix,
             max_combinations,
             write,
+            compare,
+            allow_different,
+            max_drop,
         } => {
-            if matrix {
+            if let Some(names) = compare {
+                compare_cmd::cmd_compare(names, set, k, json, max_drop, allow_different)
+            } else if matrix {
                 let options = matrix_cmd::MatrixOptions {
                     set,
                     k,
@@ -653,14 +675,7 @@ fn cmd_eval(
 ) -> Result<()> {
     let root = collection_root(&cwd()?)?;
     check_env([root.as_path()], env)?;
-    let path = match set {
-        Some(path) => cwd()?.join(path),
-        None => root.join(QA_FILE),
-    };
-    let qa = std::fs::read_to_string(&path).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
+    let qa = compare_cmd::read_qa(&root, set)?;
     let mut progress = ProgressPrinter::default();
     let config = basalt_rag::config::load_env(&root, env)?;
     let mut embedder = load_for_collection(&root, env, &config.embed, &mut |event| {

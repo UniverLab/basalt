@@ -311,7 +311,7 @@ fn rows(reranked: bool) -> Vec<Row> {
 }
 
 /// The median and the 95th percentile of `times` (nearest rank); None when there are none.
-fn percentiles(times: &[f64]) -> Option<(f64, f64)> {
+pub(crate) fn percentiles(times: &[f64]) -> Option<(f64, f64)> {
     if times.is_empty() {
         return None;
     }

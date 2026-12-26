@@ -384,6 +384,40 @@ Query times come from one warm-up run per question and then three measured runs.
 
 Recall is the share of the expected sources found in the first k results. MRR is the mean of 1 divided by the rank of the first relevant result. nDCG rewards relevant results that rank higher, against a perfect ordering.
 
+### Comparing two environments
+
+Before a collection moves to production, `eval --compare` shows how much its answers change there. It runs the questions of `eval/qa.jsonl` over two environments and reports, for each, recall@k, MRR, nDCG@k and the query times; then the difference (the second minus the first) and the questions whose first k sources differ, with both lists. `local` names the settings outside any environment. `--k` is the one of `eval`, 5 by default.
+
+```sh
+basalt-rag eval --matrix --write        # on the laptop: choose the configuration
+basalt-rag sync --env prod              # build the production index from the same folder
+basalt-rag eval --compare local prod --max-drop 0.02
+```
+
+The `prod` environment reads its folder from S3 and keeps its index in Postgres with pgvector. Only `[source]` and `[store]` change per environment:
+
+```toml
+[env.prod.source]
+type = "s3"
+bucket = "my-notes"
+prefix = "notes/"
+region = "eu-west-1"
+access_key_env = "BASALT_S3_KEY"
+secret_key_env = "BASALT_S3_SECRET"
+
+[env.prod.store]
+type = "pgvector"
+url_env = "BASALT_PG_URL"
+```
+
+The comparison refuses to run when the two indexes were not built with the same parse, chunk and embed settings, or do not hold the same documents (by content hash). The message says what differs. `--allow-different` compares them anyway, and the report then opens with the list of what differs; it cannot be combined with `--max-drop`.
+
+`--max-drop 0.02` makes the command exit with code 1 when nDCG@k of the second environment is lower than the first by more than 0.02. The report is printed first. Query times are the median and the 95th percentile over three measured runs, after one run that warms the stores up.
+
+`--json` prints the same numbers as one document (`json_version` 1): `a` and `b` with their `environment`, `store`, `recall`, `mrr`, `ndcg`, `p50_ms` and `p95_ms`, then `difference`, `disagreements` and `different`.
+
+The comparison changes neither index, and a remote store is only read. Different stores do not give identical results for the same questions, so the comparison does not promise that; it shows the size of the difference, so that you can decide whether it is acceptable before you move.
+
 ## Import from Canopy
 
 Canopy 4.0 no longer searches documents itself. `import canopy` moves each folder Canopy indexed into Basalt, so no folder is lost.
