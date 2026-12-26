@@ -12,7 +12,7 @@ Run alone: `scripts/gates.sh lints`.
 
 ## coverage
 
-Protects against untested code. Line coverage of `src/`, measured with cargo-llvm-cov over the unit and integration tests, must be at least 85 % (`COVERAGE_MIN` in the script).
+Protects against untested code. Line coverage of `src/` (in a workspace, of every `crates/*/src/`), measured with cargo-llvm-cov over the unit and integration tests, must be at least 85 % (`COVERAGE_MIN` in the script).
 
 Run alone: `scripts/gates.sh coverage`.
 
@@ -60,6 +60,8 @@ Protects the rules themselves. Compared with a base commit (the argument, or `or
 - removes an `ael.Forbid`;
 - makes the architecture map not additive (the rule above, reported as rule `ael`, liftable like the others);
 - lowers the coverage threshold in the script, or weakens a `[lints]` level.
+
+Moved files are compared with their old path, so a move is not new code and cannot hide a removed test.
 
 The message names the file and line. A finding is lifted only by a row in `docs/contributing/gate-exceptions.md` (`| file | rule | reason |`) that is already in the base commit. The maintainer adds such rows in a commit of their own. A base commit without `scripts/gates.sh` is the bootstrap: its own lines count, and no file excuses anything there. Two lines are fixed in the script and accepted once: the sqlite-vec `#[allow(unsafe_code)]` in `src/lib.rs`, and the `#[ignore = "downloads the real model and ONNX Runtime"]` of `tests/model.rs`. The test-exemption attribute `#![cfg_attr(test, allow(...))]` in `src/lib.rs` and `src/main.rs` is accepted in every change when it reads as written: the guard compares it as a block with whitespace and commas removed, so rustfmt's line breaks do not matter, but one lint more does. It exempts only test code from the string and cast lints.
 

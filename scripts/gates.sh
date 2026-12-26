@@ -40,11 +40,20 @@ LINT_DENIES=(unwrap_used expect_used panic todo unimplemented unreachable
   indexing_slicing string_slice cast_possible_truncation cast_sign_loss cast_possible_wrap)
 
 check_lints() {
-  local name missing=0
-  if ! grep -q '^\[lints\.clippy\]' Cargo.toml || ! grep -q '^\[lints\.rust\]' Cargo.toml; then
-    say "Cargo.toml has no [lints.clippy] and [lints.rust] tables"
+  local name member missing=0 table=lints
+  # A workspace (crates/) declares the lints once, and every member takes them.
+  if [ -d crates ]; then table='workspace\.lints'; fi
+  if ! grep -q "^\[${table}\.clippy\]" Cargo.toml || ! grep -q "^\[${table}\.rust\]" Cargo.toml; then
+    say "Cargo.toml has no clippy and rust lint tables"
     return 1
   fi
+  for member in crates/*/Cargo.toml; do
+    [ -f "$member" ] || continue
+    if ! awk '/^\[/ { t = $0 } t == "[lints]" && /^workspace = true/ { found = 1 } END { exit !found }' "$member"; then
+      say "${member} does not take the workspace lints ([lints] workspace = true)"
+      missing=1
+    fi
+  done
   for name in "${LINT_DENIES[@]}"; do
     if ! grep -qE "^${name} = \"deny\"" Cargo.toml; then
       say "Cargo.toml [lints.clippy] does not deny ${name}"
@@ -54,7 +63,7 @@ check_lints() {
   grep -qE '^unsafe_code = "deny"' Cargo.toml || { say 'Cargo.toml [lints.rust] does not deny unsafe_code'; missing=1; }
   [ "$missing" -eq 0 ] || return 1
   need cargo "install the Rust toolchain (rustup)" || return 1
-  cargo clippy --locked --lib --bins -- -D warnings
+  cargo clippy --locked --workspace --lib --bins -- -D warnings
 }
 
 # --- coverage ---------------------------------------------------------------
@@ -69,12 +78,14 @@ check_coverage() {
   if [ -n "${BASALT_TEST_PG_URL:-}" ]; then features=(--features live-stores); fi
   cargo llvm-cov --locked --workspace "${features[@]}" --no-report || { rm -f "$json"; return 1; }
   cargo llvm-cov report --json --output-path "$json" || { rm -f "$json"; return 1; }
-  # Lines of src/ only: the tests run the code, but their own lines are not measured.
-  python3 - "$json" "$PWD/src/" "$COVERAGE_MIN" <<'PY'
-import json, sys
-path, src, minimum = sys.argv[1], sys.argv[2], float(sys.argv[3])
+  # Lines of src/ and crates/*/src/ only: the tests run the code, but their own lines are
+  # not measured.
+  python3 -I - "$json" "$PWD/" "$COVERAGE_MIN" <<'PY'
+import json, re, sys
+path, root, minimum = sys.argv[1], sys.argv[2], float(sys.argv[3])
 files = json.load(open(path))["data"][0]["files"]
-lines = [f["summary"]["lines"] for f in files if f["filename"].startswith(src)]
+lines = [f["summary"]["lines"] for f in files if f["filename"].startswith(root)
+         and re.match(r"(crates/[^/]+/)?src/", f["filename"][len(root):])]
 count = sum(l["count"] for l in lines)
 covered = sum(l["covered"] for l in lines)
 percent = 100.0 * covered / count if count else 0.0
@@ -106,7 +117,9 @@ check_proofs() {
   need cargo-kani "cargo install --locked kani-verifier --version ${KANI_VERSION} && cargo kani setup" || return 1
   local out rc
   out=$(mktemp)
-  cargo kani --lib >"$out" 2>&1
+  local package=()
+  if [ -d crates/basalt-core ]; then package=(-p basalt-core); fi
+  cargo kani "${package[@]}" --lib >"$out" 2>&1
   rc=$?
   cat "$out"
   if [ "$rc" -ne 0 ]; then
@@ -131,6 +144,8 @@ proof_file() {
   case "$1" in
     src/plan.rs | src/chunk.rs | Cargo.toml | Cargo.lock | scripts/gates.sh | build.rs | rust-toolchain | rust-toolchain.toml) return 0 ;;
     src/plan/* | src/chunk/* | .cargo/*) return 0 ;;
+    crates/*/src/plan.rs | crates/*/src/chunk.rs | crates/*/src/plan/* | crates/*/src/chunk/*) return 0 ;;
+    crates/*/Cargo.toml | crates/*/build.rs) return 0 ;;
   esac
   return 1
 }
@@ -180,14 +195,18 @@ run_proofs_if_needed() {
 
 # only_in <crate regex> <allowed files...>: every src file naming the crate is allowed.
 only_in() {
-  local pattern=$1 file bad=0
+  local pattern=$1 file bad=0 dirs=() dir
   shift
+  for dir in src crates/*/src; do
+    if [ -d "$dir" ]; then dirs+=("$dir"); fi
+  done
   while IFS= read -r file; do
-    if ! printf '%s\n' "$@" | grep -qxF "$file"; then
+    # The allowed files are named from the crate's own src/.
+    if ! printf '%s\n' "$@" | grep -qxF "src/${file#*src/}"; then
       say "src crate boundary: ${file} uses a crate it may not ($pattern)"
       bad=1
     fi
-  done < <(grep -rlE "$pattern" src 2>/dev/null)
+  done < <(grep -rlE "$pattern" "${dirs[@]}" 2>/dev/null)
   return "$bad"
 }
 
@@ -348,7 +367,8 @@ check_architecture() {
   local rc=0
   check_map "${GATES_BASE:-HEAD}" || rc=1
   # shellcheck disable=SC2046 # one argument per module file of the index
-  only_in '\brusqlite\b' src/index.rs src/vectors.rs $(find src/index -name '*.rs' 2>/dev/null) || rc=1
+  only_in '\brusqlite\b' src/index.rs src/vectors.rs \
+    $(find src/index crates/*/src/index -name '*.rs' 2>/dev/null | sed 's#^crates/[^/]*/##') || rc=1
   only_in '\breqwest\b' src/embed/fetch.rs || rc=1
   return "$rc"
 }
@@ -369,22 +389,46 @@ default_base() {
   return 1
 }
 
+# The working tree, untracked files included, as a tree object. git then sees a moved file
+# as a move whether or not it was staged: its old lines are not new and its removed tests
+# are still found.
+WORK_TREE=
+work_tree() {
+  [ -z "$WORK_TREE" ] || return 0
+  local idx
+  idx=$(mktemp)
+  cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || :
+  GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1
+  WORK_TREE=$(GIT_INDEX_FILE="$idx" git write-tree)
+  rm -f "$idx"
+}
+
+# old_path <base> <file>: the path <file> had in <base> when the change moved it, else nothing.
+old_path() {
+  work_tree
+  git diff -M --name-status "$1" "$WORK_TREE" |
+    awk -F'\t' -v f="$2" '$1 ~ /^R/ && $3 == f { print $2; exit }'
+}
+
+# file_diff <base> <file>: the change to <file>, against its old path when it was moved.
+file_diff() {
+  local old
+  work_tree
+  old=$(old_path "$1" "$2")
+  git diff -M -U0 "$1" "$WORK_TREE" -- ${old:+"$old"} "$2"
+}
+
 # added_lines <base> <file>: "line<TAB>text" for every line the change adds to <file>.
 added_lines() {
-  local base=$1 file=$2
-  if git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
-    git diff -U0 "$base" -- "$file" | awk '
-      /^@@/ { split($3, a, ","); n = substr(a[1], 2) + 0; next }
-      /^(\+\+\+|---)/ { next }
-      /^\+/ { print n "\t" substr($0, 2); n++ }'
-  else
-    awk '{ print NR "\t" $0 }' "$file"
-  fi
+  file_diff "$1" "$2" | awk '
+    /^@@/ { split($3, a, ","); n = substr(a[1], 2) + 0; next }
+    /^(\+\+\+|---)/ { next }
+    /^\+/ { print n "\t" substr($0, 2); n++ }'
 }
 
 # removed_lines <base> <file>: "line<TAB>text" for every line the change removes.
 removed_lines() {
-  git diff -U0 "$1" -- "$2" | awk '
+  file_diff "$1" "$2" | awk '
     /^@@/ { split($2, a, ","); n = substr(a[1], 2) + 0; next }
     /^(\+\+\+|---)/ { next }
     /^-/ { print n "\t" substr($0, 2); n++ }'
@@ -436,15 +480,21 @@ guard_test_exemption() {
   fi
 }
 
+# is_crate_root <file>: a lib.rs or main.rs, where the test-exemption attribute may stand.
+is_crate_root() {
+  case "$1" in src/lib.rs | src/main.rs | crates/*/src/lib.rs | crates/*/src/main.rs) return 0 ;; esac
+  return 1
+}
+
 guard_allow() {
   local base=$1 file line text s e
   while IFS= read -r file; do
-    case "$file" in src/*.rs | src/*/*.rs) ;; *) continue ;; esac
+    case "$file" in src/*.rs | crates/*/src/*.rs) ;; *) continue ;; esac
     [ -f "$file" ] || continue
     read -r s e <<<"$(cfg_test_span "$file" 2>/dev/null)"
     while IFS=$'\t' read -r line text; do
       # Lines of the test-exemption block are judged by guard_test_exemption, as a block.
-      if { [ "$file" = src/lib.rs ] || [ "$file" = src/main.rs ]; } && [ -n "${s:-}" ] &&
+      if is_crate_root "$file" && [ -n "${s:-}" ] &&
         [ "$line" -ge "$s" ] && [ "$line" -le "$e" ]; then
         continue
       fi
@@ -461,8 +511,10 @@ guard_allow() {
   done < <(changed_files "$base")
 }
 
+# changed_files <base>: every path the change touches; a moved file under its new path.
 changed_files() {
-  { git diff --name-only "$1"; git ls-files --others --exclude-standard; } | sort -u
+  work_tree
+  git diff -M --name-only "$1" "$WORK_TREE" | sort -u
 }
 
 # count_pattern <base or -> <regex> <paths...>: matches in the base commit or the tree.
@@ -506,7 +558,7 @@ blocks_of() {
 }
 
 guard_tests() {
-  local base=$1 file line text block before= after=
+  local base=$1 file line text old block before= after=
   # Every removed test or proof line is a finding, even when the same change adds one
   # elsewhere: a count alone would let a move hide a removal. A test that is still there
   # word for word, in this or another file, was moved and is not a finding.
@@ -517,7 +569,8 @@ guard_tests() {
           before=$(blocks_of "$base")
           after=$(blocks_of -)
         fi
-        block=$(git show "$base:$file" 2>/dev/null | test_block "$line")
+        old=$(old_path "$base" "$file")
+        block=$(git show "$base:${old:-$file}" 2>/dev/null | test_block "$line")
         if [ -n "$block" ] &&
           [ "$(grep -cxF -- "$block" <<<"$after")" -ge "$(grep -cxF -- "$block" <<<"$before")" ]; then
           say "guards: moved unchanged ${file}:${line} (test)"
@@ -528,7 +581,7 @@ guard_tests() {
     done < <(removed_lines "$base" "$file")
   done < <(changed_files "$base")
   while IFS= read -r file; do
-    case "$file" in src/* | tests/*) ;; *) continue ;; esac
+    case "$file" in src/* | tests/* | crates/*) ;; *) continue ;; esac
     [ -f "$file" ] || continue
     while IFS=$'\t' read -r line text; do
       if printf '%s' "$text" | grep -qE '^[[:space:]]*#\[ignore'; then
@@ -594,7 +647,8 @@ guard_thresholds() {
   fi
   file=Cargo.toml
   while IFS=$'\t' read -r line text; do
-    if printf '%s' "$text" | grep -qE '^[a-z_]+ = "(deny|forbid)"'; then
+    # A table that moved (into [workspace.lints]) keeps the line: that weakens nothing.
+    if printf '%s' "$text" | grep -qE '^[a-z_]+ = "(deny|forbid)"' && ! grep -qxF -- "$text" "$file"; then
       finding "$file" "$line" threshold "weakens a [lints] level"
     fi
   done < <(removed_lines "$base" "$file")
@@ -619,7 +673,8 @@ check_guards() {
   FINDINGS=0
   BOOTSTRAP_USED=0
   MODEL_IGNORE_USED=0
-  for file in src/lib.rs src/main.rs; do
+  work_tree
+  for file in src/lib.rs src/main.rs crates/*/src/lib.rs crates/*/src/main.rs; do
     [ -f "$file" ] && guard_test_exemption "$file"
   done
   guard_allow "$base"

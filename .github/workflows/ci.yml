@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   rust-ci:
-    uses: UniverLab/workflows/.github/workflows/rust-ci.yml@3535794c2a2a739b8b20473987987591decaefdc
+    uses: UniverLab/workflows/.github/workflows/rust-ci.yml@b3b4c69774e207a0e0c52a0fa346e87bf90d2c9f
     with:
       # Cargo.toml sets `publish = false`, so `cargo publish --dry-run` would refuse it.
       publish-check: false
