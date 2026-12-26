@@ -1,77 +1,22 @@
-[package]
-name = "basalt-rag"
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Turn a folder of notes into a searchable collection, from the terminal or from an agent."
-readme = "README.md"
 publish = false
 
-[lib]
-name = "basalt_rag"
-path = "src/lib.rs"
-
-[[bin]]
-name = "basalt-rag"
-path = "src/main.rs"
-
-[dependencies]
-clap = { version = "4", features = ["derive"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.9"
-ignore = "0.4"
-sqlite-vec = "=0.1.9"
-tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
-sha2 = "0.10"
-flate2 = "1"
-tar = "0.4"
-dirs = "6"
-lopdf = { version = "0.45", default-features = false }
-# Qdrant store (`[store] type = "qdrant"`): the server address is checked as a URL.
-url = "2.5"
-# Postgres store (`[store] type = "pgvector"`): synchronous client, TLS through the rustls the
-# HTTP client already uses.
-postgres = "0.19"
-postgres_rustls = "0.1"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
-rustls-native-certs = "0.8"
-# YAML block at the top of Markdown files: the fields a `query --where` filters by.
-yaml-rust2 = "0.13"
-# File system events for `basalt-rag watch`: only a wake-up, the sync decides what changed.
-notify = "8"
-# MCP server (`basalt-rag mcp`): protocol over standard input and output.
-rmcp = { version = "3.11", default-features = false, features = ["server", "macros", "transport-io"] }
-tokio = { version = "1", features = ["rt", "macros", "io-std"] }
-toml_edit = "0.22"
-# Remote sources (`[source] type` = s3, azblob, gdrive): only the services the spec names.
-opendal = { version = "0.60", default-features = false, features = ["services-s3", "services-azblob", "services-gdrive", "services-memory", "http-transport-reqwest", "executors-tokio", "reqsign-rustcrypto"] }
-
-# ONNX Runtime. On Linux it is loaded at run time from ~/.basalt (never linked),
-# so the binary stays small and runs on glibc 2.35. Elsewhere ort fetches its own build.
-[target.'cfg(target_os = "linux")'.dependencies]
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24"] }
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-24"] }
-
-[features]
-# Runs the Store contract suite against a live Postgres (tests/pg_live.rs); CI turns it on.
-live-stores = []
-
-[dev-dependencies]
-tempfile = "3"
-
-[lints.rust]
-unsafe_code = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
-
+# Shared by every member: each crate takes these with `[lints] workspace = true`.
 # Panics, slicing and lossy casts are denied in library and binary code. Tests are
 # exempt: clippy.toml allows the first four in tests, and each test crate allows the
 # string and cast lints with `#![cfg_attr(test, allow(...))]` on its first line.
-[lints.clippy]
+[workspace.lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

@@ -208,10 +208,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "basalt-rag"
+name = "basalt-core"
 version = "0.1.0"
 dependencies = [
- "clap",
  "dirs",
  "flate2",
  "ignore",
@@ -222,7 +221,6 @@ dependencies = [
  "postgres",
  "postgres_rustls",
  "reqwest",
- "rmcp",
  "rusqlite",
  "rustls",
  "rustls-native-certs",
@@ -238,6 +236,20 @@ dependencies = [
  "toml_edit",
  "url",
  "yaml-rust2",
+]
+
+[[package]]
+name = "basalt-rag"
+version = "0.1.0"
+dependencies = [
+ "basalt-core",
+ "clap",
+ "lopdf",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
