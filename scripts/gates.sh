@@ -5,6 +5,8 @@
 #   scripts/gates.sh <check>          one check: lints | coverage | proofs | architecture | guards
 #   scripts/gates.sh guards [base]    the guards against a base commit
 #                                     (default: origin/main, else main)
+#   scripts/gates.sh proofs-needed [base]
+#                                     yes or no, with the reason; runs nothing else
 #
 # A missing tool fails its check and prints the install command with the pinned
 # version. docs/contributing/gates.md explains each check and the exception rules.
@@ -114,6 +116,63 @@ check_proofs() {
   return "$rc"
 }
 
+# changed_since <base>: every path the working tree changes against <base>. A rename reads
+# as a delete and an add, and untracked files count.
+changed_since() {
+  { git diff --no-renames --name-only "$1"; git ls-files --others --exclude-standard; } | sort -u
+}
+
+# proof_file <path>: whether a change to <path> makes the proofs run. A proof that depends on
+# another file adds that file here (docs/contributing/gates.md).
+proof_file() {
+  case "$1" in
+    src/plan.rs | src/chunk.rs | Cargo.toml | Cargo.lock | scripts/gates.sh | build.rs | rust-toolchain | rust-toolchain.toml) return 0 ;;
+    src/plan/* | src/chunk/* | .cargo/*) return 0 ;;
+  esac
+  return 1
+}
+
+# proofs_needed [base]: one line, "yes: <reason>" or "no: <reason>". The one decision about
+# the proofs: the argument, else GATES_BASE, else default_base; no base runs them.
+proofs_needed() {
+  local base=${1:-} file
+  [ -n "$base" ] || base=${GATES_BASE:-}
+  [ -n "$base" ] || base=$(default_base) || base=
+  if [ "${GATES_PROOFS:-}" = always ]; then
+    say "yes: GATES_PROOFS=always"
+    return 0
+  fi
+  if [ -z "$base" ]; then
+    say "yes: no base commit, so the proofs run"
+    return 0
+  fi
+  if ! git rev-parse --verify -q "$base^{commit}" >/dev/null; then
+    say "yes: unknown base commit ${base}, so the proofs run"
+    return 0
+  fi
+  while IFS= read -r file; do
+    if proof_file "$file"; then
+      say "yes: ${file} changed against ${base}"
+      return 0
+    fi
+  done < <(changed_since "$base")
+  say "no: no proof file changed against ${base}"
+}
+
+# run_proofs_if_needed: the proofs of a run of all checks, skipped when no proof file changed.
+run_proofs_if_needed() {
+  local verdict
+  verdict=$(proofs_needed "")
+  case "$verdict" in
+    yes:*)
+      say "proofs needed: ${verdict#yes: }"
+      check_proofs ;;
+    *)
+      say "proofs skipped: ${verdict#no: }"
+      return 0 ;;
+  esac
+}
+
 # --- architecture -----------------------------------------------------------
 
 # only_in <crate regex> <allowed files...>: every src file naming the crate is allowed.
@@ -129,10 +188,162 @@ only_in() {
   return "$bad"
 }
 
+# has_ael <rev>: the commit holds an .ael/ folder.
+has_ael() {
+  git ls-tree -r --name-only "$1" -- .ael 2>/dev/null | grep -q .
+}
+
+# The map may only grow. A change under .ael/ is additive when the edit rules below hold and
+# every Rust file of the base that still exists is forbidden from at least what it was.
+WAIVER_RE='ael\.change|waivers'
+MAP_BAD=0
+
+# map_say <file> <line> <text>: one violation of the map, "file<TAB>line<TAB>text".
+map_say() {
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3"
+  MAP_BAD=1
+}
+
+# map_edit_reasons <base>: edits that are never additive: .ael/kcl.mod changed, a line added
+# under .ael/ that names a waiver or imports ael.change, a file added under .ael/changes/.
+map_edit_reasons() {
+  local base=$1 file line text
+  if ! git diff --quiet "$base" -- .ael/kcl.mod 2>/dev/null; then
+    map_say .ael/kcl.mod 1 "changes .ael/kcl.mod"
+  fi
+  while IFS= read -r file; do
+    case "$file" in .ael/*) ;; *) continue ;; esac
+    [ -f "$file" ] || continue
+    case "$file" in
+      .ael/changes/*)
+        git cat-file -e "$base:$file" 2>/dev/null ||
+          map_say "$file" 1 "adds a file under .ael/changes/ (a waiver)" ;;
+    esac
+    while IFS=$'\t' read -r line text; do
+      if printf '%s' "$text" | grep -qE "$WAIVER_RE"; then
+        map_say "$file" "$line" "adds a waiver or an ael.change import"
+      fi
+    done < <(added_lines "$base" "$file")
+  done < <(changed_since "$base")
+}
+
+# rust_map_reasons <base>: contracts from ael of the base (unpacked from git archive) and of
+# the working tree, for every Rust file of the base that still exists (renamed ones compared
+# with their old path). Only items with status ok on both sides count.
+rust_map_reasons() {
+  local base=$1 work rc
+  work=$(mktemp -d) || return 1
+  if ! { mkdir -p "$work/base" && git archive "$base" | tar -x -C "$work/base" &&
+    git diff -M --name-status "$base" >"$work/names" &&
+    git ls-tree -r --name-only "$base" >"$work/listing"; }; then
+    rm -rf "$work"
+    map_say map 1 "the base ${base} could not be read"
+    return 1
+  fi
+  python3 -I - "$work" <<'PY'
+import json, os, subprocess, sys
+
+work = sys.argv[1]
+
+
+def pairs():
+    renamed, gone = {}, set()
+    with open(os.path.join(work, "names"), encoding="utf-8") as names:
+        for line in names:
+            parts = line.rstrip("\n").split("\t")
+            if parts[0].startswith("R"):
+                renamed[parts[1]] = parts[2]
+            elif parts[0] == "D":
+                gone.add(parts[1])
+    with open(os.path.join(work, "listing"), encoding="utf-8") as listing:
+        for old in listing.read().splitlines():
+            if old.endswith(".rs") and old not in gone:
+                yield old, renamed.get(old, old)
+
+
+def contract(root, files):
+    if not files:
+        return {}
+    proc = subprocess.run(
+        ["ael", "--root", root, "contract", "--json", *files],
+        capture_output=True, text=True, check=False,
+        env={**os.environ, "AEL_NO_DAEMON": "1"},
+    )
+    result = {}
+    for item in json.loads(proc.stdout)["items"]:
+        forbids = (item.get("contract") or {}).get("forbids") or []
+        ok = item.get("status") == "ok"
+        result[item["file"]] = {f["target"] for f in forbids} if ok else None
+    return result
+
+
+def reasons():
+    found = list(pairs())
+    before = contract(os.path.join(work, "base"), [old for old, _ in found])
+    after = contract(".", [new for _, new in found])
+    for old, new in found:
+        was, now = before.get(old), after.get(new)
+        if was is None:
+            continue
+        if now is None:
+            yield f"{new}\t1\tthe edit contract could not be read after the change"
+            continue
+        for target in sorted(was - now):
+            yield f"{new}\t1\tforbids {target} in the base, not in the change"
+
+
+try:
+    lines = list(reasons())
+except (OSError, ValueError, KeyError, TypeError) as err:
+    lines = [f"map\t1\tthe edit contract could not be read: {err}"]
+for line in lines:
+    print(line)
+sys.exit(1 if lines else 0)
+PY
+  rc=$?
+  rm -rf "$work"
+  return "$rc"
+}
+
+# map_reasons <base>: "file<TAB>line<TAB>text" for every change that is not additive against
+# <base>. Nothing when the base has no .ael/. Returns 1 if any.
+map_reasons() {
+  local base=$1
+  has_ael "$base" || return 0
+  MAP_BAD=0
+  map_edit_reasons "$base"
+  rust_map_reasons "$base" || MAP_BAD=1
+  [ "$MAP_BAD" -eq 0 ]
+}
+
+# check_map <base>: ael's own check of the map. An unchanged .ael/ is checked as today. A
+# change is accepted with --yes only when it is additive against <base>.
+check_map() {
+  local base=$1 report rc=0 file line text
+  if ! changed_since "$base" | grep -q '^\.ael/'; then
+    ael check --strict
+    return
+  fi
+  report=$(map_reasons "$base")
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    while IFS=$'\t' read -r file line text; do
+      say "architecture: ${file}:${line}: ${text}"
+    done <<<"$report"
+    say "architecture: the change to .ael/ is not additive against ${base}, so it is not accepted"
+    return 1
+  fi
+  if has_ael "$base"; then
+    ael check --strict --yes --base "$base"
+  else
+    ael check --strict
+  fi
+}
+
 check_architecture() {
   need ael "npm install -g @0xff-ai/ael@${AEL_VERSION}" || return 1
   local rc=0
-  ael check --strict || rc=1
+  check_map "${GATES_BASE:-HEAD}" || rc=1
   # shellcheck disable=SC2046 # one argument per module file of the index
   only_in '\brusqlite\b' src/index.rs src/vectors.rs $(find src/index -name '*.rs' 2>/dev/null) || rc=1
   only_in '\breqwest\b' src/embed/fetch.rs || rc=1
@@ -345,6 +556,14 @@ guard_forbids() {
   done < <(changed_files "$base")
 }
 
+# guard_map <base>: the architecture map may only grow against <base> (rule ael).
+guard_map() {
+  local base=$1 file line text
+  while IFS=$'\t' read -r file line text; do
+    finding "$file" "$line" ael "$text"
+  done < <(map_reasons "$base")
+}
+
 # A coverage exclusion in the script or in the cargo configuration: the regex that
 # filters files out of the report. Written as re[g]ex so this line does not match itself.
 guard_coverage_config() {
@@ -403,6 +622,7 @@ check_guards() {
   guard_allow "$base"
   guard_tests "$base"
   guard_forbids "$base"
+  guard_map "$base"
   guard_thresholds "$base"
   guard_coverage_config "$base"
   if [ "$FINDINGS" -gt 0 ]; then
@@ -435,19 +655,22 @@ main() {
   case "$check" in
     all)
       for check in "${ALL_CHECKS[@]}"; do
-        if [ "$check" = guards ]; then
-          run guards check_guards
-        else
-          run "$check" "check_${check}"
-        fi
+        case "$check" in
+          guards) run guards check_guards ;;
+          proofs) run proofs run_proofs_if_needed ;;
+          *) run "$check" "check_${check}" ;;
+        esac
       done
       ;;
     lints | coverage | proofs | architecture)
       run "$check" "check_${check}" ;;
     guards)
       run guards check_guards "${2:-}" ;;
+    proofs-needed)
+      proofs_needed "${2:-}"
+      return 0 ;;
     *)
-      say "unknown check: $check (lints, coverage, proofs, architecture, guards)"
+      say "unknown check: $check (lints, coverage, proofs, architecture, guards, proofs-needed)"
       return 70 ;;
   esac
   if [ "${#FAILED[@]}" -gt 0 ]; then

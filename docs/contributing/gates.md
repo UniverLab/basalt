@@ -27,7 +27,13 @@ Protects the splitting decision, the part of chunking where an error would put t
 
 The real splitter calls the same `plan` function the proofs check. The bounds: at most four blocks per proof, block lengths and limits up to 2^20 characters. A block longer than the limit is cut before the decision and is covered by a unit test. The proofs live in `src/plan/proofs.rs`, compiled only under `cfg(kani)`. The check reads Kani's output and fails unless every harness reports `VERIFICATION:- SUCCESSFUL` and its `N of M cover properties satisfied` line has N equal to M and above zero.
 
-Run alone: `scripts/gates.sh proofs`.
+Run alone: `scripts/gates.sh proofs`. It always runs.
+
+In a run of all checks the proofs run only when a file changed against the base is one of the files that hold or depend on them: `src/plan.rs`, `src/plan/**`, `src/chunk.rs`, `src/chunk/**`, `Cargo.toml`, `Cargo.lock`, `scripts/gates.sh`, `build.rs`, `rust-toolchain`, `rust-toolchain.toml` and `.cargo/**`. Untracked files count, and renames are read as a delete and an add. The proofs themselves live in `src/plan/proofs.rs` and `src/chunk/fixed_proofs.rs`, so a change to either runs them. A proof that depends on a file outside this list adds that file to it.
+
+The base is the argument of `scripts/gates.sh proofs-needed [base]`, else `GATES_BASE`, else `origin/main`, else `main`; with no base the proofs run. A skip prints `proofs skipped` with the base and the reason, counts as passed and does not need Kani. `GATES_PROOFS=always` runs them whatever changed, and `.github/workflows/gates.yml` sets it, so every pull request is proved. `scripts/gates.sh proofs-needed [base]` prints `yes` or `no` with the reason and runs nothing else.
+
+A release, once its workflow exists, runs `scripts/gates.sh proofs` before it publishes.
 
 To add a proof, add a `#[kani::proof]` harness with `kani::any()` inputs within the bounds, assume the bounds, and add at least one `kani::cover!` for the interesting case. Removing a proof is a `guards` finding.
 
@@ -41,6 +47,8 @@ Protects the module boundaries. `.ael/system.k` declares Basalt's components and
 
 Every file under `src/` belongs to a component. `basalt` owns all of `src/`; a child component claims its files by name, and a new file falls into `basalt` without editing `.ael/`.
 
+The map may only grow. When a change touches `.ael/`, it is additive against the base (`GATES_BASE`, else `HEAD`) only if all of these hold: every Rust file that is in the base and still exists is forbidden from at least every component it was forbidden from, as `ael contract --json` reports on each side (a renamed file is compared with its old path); `.ael/kcl.mod` is unchanged; no line added under `.ael/` contains `ael.change` or `waivers`; and no file is added under `.ael/changes/`. An additive change is accepted with `ael check --strict --yes --base <base>`. Any other change fails, naming the file and the lost prohibition or the other reason, and is never accepted with `--yes`. A `.ael/` that does not change is checked as before. A Rust file that the change deletes has no code left to protect, so it is not compared.
+
 Run alone: `scripts/gates.sh architecture`.
 
 ## guards
@@ -50,6 +58,7 @@ Protects the rules themselves. Compared with a base commit (the argument, or `or
 - adds an `#[allow]`, an `#[expect]` or a coverage exclusion (`cfg(coverage)`, `cfg(not(coverage))`, `LCOV_EXCL`) in `src/`, or an `ignore-filename-regex` in `scripts/` or `.cargo/`;
 - removes or ignores a test or a proof; one moved word for word to another file is not removed, but one changed while it moves is;
 - removes an `ael.Forbid`;
+- makes the architecture map not additive (the rule above, reported as rule `ael`, liftable like the others);
 - lowers the coverage threshold in the script, or weakens a `[lints]` level.
 
 The message names the file and line. A finding is lifted only by a row in `docs/contributing/gate-exceptions.md` (`| file | rule | reason |`) that is already in the base commit. The maintainer adds such rows in a commit of their own. A base commit without `scripts/gates.sh` is the bootstrap: its own lines count, and no file excuses anything there. Two lines are fixed in the script and accepted once: the sqlite-vec `#[allow(unsafe_code)]` in `src/lib.rs`, and the `#[ignore = "downloads the real model and ONNX Runtime"]` of `tests/model.rs`. The test-exemption attribute `#![cfg_attr(test, allow(...))]` in `src/lib.rs` and `src/main.rs` is accepted in every change when it reads as written: the guard compares it as a block with whitespace and commas removed, so rustfmt's line breaks do not matter, but one lint more does. It exempts only test code from the string and cast lints.

@@ -2,7 +2,8 @@
 //! folder: one failing and one passing case for each rule of the check.
 
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
@@ -543,4 +544,405 @@ fn bootstrap_allows_only_one_model_download_ignore() {
         "{}",
         stdout(&out)
     );
+}
+
+/// Runs `scripts/gates.sh <args>` in `root`, with GATES_BASE and GATES_PROOFS unset unless
+/// `env` sets them, and with the fake `ael` of `fake` first on PATH.
+#[cfg(test)]
+fn gates(root: &Path, args: &[&str], env: &[(&str, &str)], fake: Option<&TempDir>) -> Output {
+    let mut cmd = Command::new("bash");
+    cmd.arg(GATE_SCRIPT)
+        .args(args)
+        .current_dir(root)
+        .env_remove("GATES_BASE")
+        .env_remove("GATES_PROOFS")
+        .envs(env.iter().copied());
+    if let Some(bin) = fake {
+        let path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}:{path}", bin.path().display()))
+            .env("FAKE_AEL_LOG", bin.path().join("check.log"));
+    }
+    cmd.output().expect("bash runs")
+}
+
+/// A fake `ael` for the map tests. `contract --json F...` answers from `<root>/.fake-ael`,
+/// whose lines are `F<TAB>target`, one forbid of file F each; the target `!error` makes the
+/// item's status `error` instead. `check` appends its arguments to `$FAKE_AEL_LOG` and passes.
+#[cfg(test)]
+const FAKE_AEL: &str = r#"#!/usr/bin/env bash
+root=.
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --root) root=$2; shift 2 ;;
+    --no-daemon) shift ;;
+    *) break ;;
+  esac
+done
+cmd=$1
+shift
+if [ "$cmd" = check ]; then
+  printf '%s\n' "$*" >>"$FAKE_AEL_LOG"
+  exit 0
+fi
+[ "$cmd" = contract ] || exit 2
+[ "${1:-}" = --json ] && shift
+items=""
+for file in "$@"; do
+  forbids=""
+  status=ok
+  if [ -f "$root/.fake-ael" ]; then
+    while IFS=$'\t' read -r owner target; do
+      if [ "$owner" = "$file" ] && [ "$target" = "!error" ]; then
+        status=error
+      elif [ "$owner" = "$file" ]; then
+        forbids="${forbids:+$forbids,}{\"target\":\"$target\"}"
+      fi
+    done < "$root/.fake-ael"
+  fi
+  items="${items:+$items,}{\"status\":\"$status\",\"file\":\"$file\",\"contract\":{\"forbids\":[$forbids]}}"
+done
+printf '{"items":[%s]}\n' "$items"
+"#;
+
+/// A folder holding the fake `ael`; keep it alive while the script runs.
+#[cfg(test)]
+fn fake_ael() -> TempDir {
+    let bin = tempfile::tempdir().expect("temp dir");
+    let path = bin.path().join("ael");
+    fs::write(&path, FAKE_AEL).expect("write the fake ael");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+    bin
+}
+
+/// The arguments the fake `ael` was given by `check`, one line per call.
+#[cfg(test)]
+fn checks(bin: &TempDir) -> String {
+    fs::read_to_string(bin.path().join("check.log")).unwrap_or_default()
+}
+
+#[cfg(test)]
+const SYSTEM: &str = "ael.Component(\"basalt\") {\n    title = \"Basalt\"\n}\n";
+
+#[cfg(test)]
+const KCL: &str = "[package]\nname = \"basalt_rag\"\n";
+
+/// A base with a map (`.ael/`), a fake contract file `fake` and one Rust file, `src/a.rs`.
+#[cfg(test)]
+fn map_repo(fake: &str) -> TempDir {
+    repo(&[
+        (".ael/system.k", SYSTEM),
+        (".ael/kcl.mod", KCL),
+        (".fake-ael", fake),
+        ("src/a.rs", "pub fn a() {}\n"),
+    ])
+}
+
+#[test]
+fn an_added_component_passes_and_is_accepted_with_yes() {
+    let bin = fake_ael();
+    let dir = map_repo("src/a.rs\tcomponent.cli\n");
+    let added = format!("{SYSTEM}ael.Component(\"text\") {{\n    title = \"Text\"\n}}\n");
+    write(dir.path(), ".ael/system.k", &added);
+    let out = gates(
+        dir.path(),
+        &["architecture"],
+        &[("GATES_BASE", "HEAD")],
+        Some(&bin),
+    );
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert!(
+        checks(&bin).contains("--yes --base HEAD"),
+        "{}",
+        checks(&bin)
+    );
+}
+
+#[test]
+fn a_lost_prohibition_fails_with_file_and_line() {
+    let bin = fake_ael();
+    let dir = map_repo("src/a.rs\tcomponent.cli\n");
+    write(dir.path(), ".fake-ael", "");
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("src/a.rs:1: forbids component.cli"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn a_lost_prohibition_is_never_accepted_with_yes() {
+    let bin = fake_ael();
+    let dir = map_repo("src/a.rs\tcomponent.cli\n");
+    write(dir.path(), ".fake-ael", "");
+    write(dir.path(), ".ael/system.k", &format!("{SYSTEM}\n"));
+    let out = gates(
+        dir.path(),
+        &["architecture"],
+        &[("GATES_BASE", "HEAD")],
+        Some(&bin),
+    );
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(!checks(&bin).contains("--yes"), "{}", checks(&bin));
+}
+
+#[test]
+fn a_renamed_file_with_fewer_prohibitions_fails() {
+    let bin = fake_ael();
+    let dir = map_repo("src/a.rs\tcomponent.cli\nsrc/a.rs\tcomponent.store\n");
+    fs::rename(dir.path().join("src/a.rs"), dir.path().join("src/b.rs")).expect("rename");
+    write(dir.path(), ".fake-ael", "src/b.rs\tcomponent.cli\n");
+    git(dir.path(), &["add", "-A"]);
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("src/b.rs:1: forbids component.store"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn a_renamed_file_with_the_same_prohibitions_passes() {
+    let bin = fake_ael();
+    let dir = map_repo("src/a.rs\tcomponent.cli\n");
+    fs::rename(dir.path().join("src/a.rs"), dir.path().join("src/b.rs")).expect("rename");
+    write(dir.path(), ".fake-ael", "src/b.rs\tcomponent.cli\n");
+    git(dir.path(), &["add", "-A"]);
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(out.status.success(), "{}", stdout(&out));
+}
+
+#[test]
+fn a_contract_that_cannot_be_read_after_the_change_fails() {
+    let bin = fake_ael();
+    let dir = map_repo("src/a.rs\tcomponent.cli\n");
+    write(dir.path(), ".fake-ael", "src/a.rs\t!error\n");
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("src/a.rs:1: the edit contract could not be read"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn an_import_of_ael_change_fails() {
+    let bin = fake_ael();
+    let dir = map_repo("");
+    write(
+        dir.path(),
+        ".ael/system.k",
+        &format!("{SYSTEM}import ael.change\n"),
+    );
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stdout(&out).contains(".ael/system.k:"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("adds a waiver"), "{}", stdout(&out));
+}
+
+#[test]
+fn a_waiver_line_fails() {
+    let bin = fake_ael();
+    let dir = map_repo("");
+    write(
+        dir.path(),
+        ".ael/system.k",
+        &format!("{SYSTEM}waivers = []\n"),
+    );
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stdout(&out).contains("adds a waiver"), "{}", stdout(&out));
+}
+
+#[test]
+fn a_new_file_under_ael_changes_fails() {
+    let bin = fake_ael();
+    let dir = map_repo("");
+    write(dir.path(), ".ael/changes/fix.k", "// a change\n");
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("adds a file under .ael/changes/"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn an_edited_kcl_mod_fails() {
+    let bin = fake_ael();
+    let dir = map_repo("");
+    write(
+        dir.path(),
+        ".ael/kcl.mod",
+        "[package]\nname = \"changed\"\n",
+    );
+    let out = gates(dir.path(), &["guards", "HEAD"], &[], Some(&bin));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("changes .ael/kcl.mod"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// Changes `path` in a fresh repository and asks `proofs-needed` against HEAD.
+#[cfg(test)]
+fn proofs_for_change(path: &str) -> String {
+    let dir = repo(&[]);
+    let before = fs::read_to_string(dir.path().join(path)).unwrap_or_default();
+    write(dir.path(), path, &format!("{before}# changed\n"));
+    stdout(&gates(dir.path(), &["proofs-needed", "HEAD"], &[], None))
+}
+
+#[test]
+fn each_listed_path_runs_the_proofs() {
+    let paths = [
+        "src/plan.rs",
+        "src/chunk.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "scripts/gates.sh",
+        "build.rs",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        "src/plan/helper.rs",
+        "src/chunk/helper.rs",
+    ];
+    for path in paths {
+        let verdict = proofs_for_change(path);
+        assert!(verdict.starts_with("yes:"), "{path}: {verdict}");
+    }
+}
+
+#[test]
+fn an_unrelated_change_skips_the_proofs() {
+    let dir = repo(&[("docs/guide.md", "a\n"), ("src/lib.rs", "pub fn a() {}\n")]);
+    write(dir.path(), "docs/guide.md", "b\n");
+    write(dir.path(), "src/lib.rs", "pub fn b() {}\n");
+    let out = gates(dir.path(), &["proofs-needed", "HEAD"], &[], None);
+    assert!(stdout(&out).starts_with("no:"), "{}", stdout(&out));
+}
+
+#[test]
+fn an_untracked_file_under_chunk_runs_the_proofs() {
+    let dir = repo(&[]);
+    write(dir.path(), "src/chunk/x.rs", "fn x() {}\n");
+    let out = gates(dir.path(), &["proofs-needed", "HEAD"], &[], None);
+    assert!(
+        stdout(&out).starts_with("yes: src/chunk/x.rs"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn a_moved_proof_file_runs_the_proofs() {
+    let dir = repo(&[("src/plan/proofs.rs", "fn p() {}\n")]);
+    fs::rename(
+        dir.path().join("src/plan/proofs.rs"),
+        dir.path().join("src/moved.rs"),
+    )
+    .expect("move");
+    git(dir.path(), &["add", "-A"]);
+    let out = gates(dir.path(), &["proofs-needed", "HEAD"], &[], None);
+    assert!(stdout(&out).starts_with("yes:"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("src/plan/proofs.rs"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn the_argument_wins_over_gates_base() {
+    let dir = repo(&[("docs/guide.md", "a\n")]);
+    write(dir.path(), "docs/guide.md", "b\n");
+    let out = gates(
+        dir.path(),
+        &["proofs-needed", "HEAD"],
+        &[("GATES_BASE", "no-such-base")],
+        None,
+    );
+    assert!(stdout(&out).starts_with("no:"), "{}", stdout(&out));
+}
+
+#[test]
+fn gates_base_is_the_base_without_an_argument() {
+    let dir = repo(&[("src/plan.rs", "fn p() {}\n")]);
+    write(dir.path(), "src/plan.rs", "fn q() {}\n");
+    let out = gates(
+        dir.path(),
+        &["proofs-needed"],
+        &[("GATES_BASE", "HEAD")],
+        None,
+    );
+    assert!(stdout(&out).starts_with("yes:"), "{}", stdout(&out));
+    let unrelated = repo(&[("docs/guide.md", "a\n")]);
+    write(unrelated.path(), "docs/guide.md", "b\n");
+    let out = gates(
+        unrelated.path(),
+        &["proofs-needed"],
+        &[("GATES_BASE", "HEAD")],
+        None,
+    );
+    assert!(stdout(&out).starts_with("no:"), "{}", stdout(&out));
+}
+
+#[test]
+fn gates_proofs_always_runs_the_proofs() {
+    let dir = repo(&[("docs/guide.md", "a\n")]);
+    let out = gates(
+        dir.path(),
+        &["proofs-needed", "HEAD"],
+        &[("GATES_PROOFS", "always")],
+        None,
+    );
+    assert!(
+        stdout(&out).starts_with("yes: GATES_PROOFS=always"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// Every Rust file under `dir`, recursively.
+#[cfg(test)]
+fn rust_files_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("a folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            rust_files_under(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_file_of_src_with_a_proof_runs_the_proofs() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files_under(&manifest.join("src"), &mut files);
+    files.retain(|path| {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .contains("#[kani::proof]")
+    });
+    assert!(!files.is_empty(), "no proof found under src/");
+    for path in files {
+        let rel = path
+            .strip_prefix(manifest)
+            .expect("under the crate")
+            .to_string_lossy()
+            .into_owned();
+        let text = fs::read_to_string(&path).expect("the proof file");
+        let dir = repo(&[(rel.as_str(), text.as_str())]);
+        write(dir.path(), &rel, &format!("{text}\n// changed\n"));
+        let out = gates(dir.path(), &["proofs-needed", "HEAD"], &[], None);
+        assert!(stdout(&out).starts_with("yes:"), "{rel}: {}", stdout(&out));
+    }
 }
