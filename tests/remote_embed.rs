@@ -336,7 +336,7 @@ fn a_remote_sync_without_yes_and_without_a_terminal_sends_nothing() {
     )
     .expect("config");
     fs::write(folder.path().join("note.md"), "Text that must not leave.\n").expect("note");
-    let error = basalt_rag::sync::sync_in_confirmed(folder.path(), None, false, &mut |_| {})
+    let error = basalt_rag::sync::sync_in_confirmed(folder.path(), None, false, false, &mut |_| {})
         .expect_err("refused without a confirmation");
     let message = error.to_string();
     assert!(message.contains("--yes"), "{message}");

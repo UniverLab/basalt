@@ -6,6 +6,7 @@
 
 pub mod env;
 pub mod read;
+pub mod remote;
 pub mod render;
 
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ use crate::error::{Error, Result};
 pub const CONFIG_FILE: &str = "basalt.toml";
 
 /// Values a `type` or `provider` key accepts in this version.
-pub const SOURCE_TYPES: &[&str] = &["local"];
+pub const SOURCE_TYPES: &[&str] = &["local", "s3", "azblob", "gdrive"];
 pub const STORE_TYPES: &[&str] = &["sqlite"];
 pub const PROVIDERS: &[&str] = &["onnx", "openai", "ollama"];
 pub const MODES: &[&str] = &["words", "meaning", "hybrid"];
@@ -107,6 +108,50 @@ pub struct Source {
     /// Written only when false, so the printed settings stay as short as before.
     #[serde(skip_serializing_if = "is_true")]
     pub watch: bool,
+    /// The bucket, folder or account of a remote `type`, with the names of the variables that
+    /// hold its credentials. `None` for `local`. Only names are kept, never a secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
+}
+
+/// `[source]` of a remote type. Every `*_env` field names a variable; `None` takes the
+/// provider's usual variable (see the `remote` module).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Remote {
+    /// Amazon S3 or a compatible service such as R2 (with `endpoint`).
+    S3 {
+        bucket: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        region: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_key_env: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        secret_key_env: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_token_env: Option<String>,
+    },
+    /// Azure Blob Storage.
+    Azblob {
+        account: String,
+        container: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account_key_env: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sas_token_env: Option<String>,
+    },
+    /// A Google Drive folder, by its id.
+    Gdrive {
+        folder: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_token_env: Option<String>,
+    },
 }
 
 fn is_true(value: &bool) -> bool {
@@ -234,6 +279,7 @@ impl Default for Config {
                 kind: "local".to_owned(),
                 respect_gitignore: false,
                 watch: true,
+                remote: None,
             },
             parse: Parse {
                 commands: BTreeMap::new(),

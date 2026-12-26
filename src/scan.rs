@@ -206,7 +206,7 @@ impl<'a> LocalFolder<'a> {
 }
 
 /// Whether the extension of `path` is one of `extra` (compared without case).
-fn has_extension(path: &Path, extra: &[String]) -> bool {
+pub(crate) fn has_extension(path: &Path, extra: &[String]) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| extra.iter().any(|wanted| wanted.eq_ignore_ascii_case(ext)))

@@ -44,6 +44,10 @@ pub trait Source {
     fn list(&self) -> Result<Listing>;
     /// The bytes of one item, read by its relative path.
     fn read(&self, rel: &str) -> Result<Vec<u8>>;
+    /// The address of one item in its service, with no credentials. `None` for a local folder.
+    fn uri(&self, _rel: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The text of one file, as a [`Parser`] gives it to a [`Chunker`].

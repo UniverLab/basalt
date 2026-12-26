@@ -78,6 +78,7 @@ fn hybrid_hits_report_both_ranks_and_the_json_names_the_mode() {
             .into_iter()
             .map(|hit| CollectionHit {
                 collection: "notes".to_owned(),
+                uri: None,
                 hit,
             })
             .collect(),

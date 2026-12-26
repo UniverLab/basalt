@@ -135,12 +135,14 @@ fn sync_counted(root: &Path, embedder: &mut Counting) -> (SyncReport, usize, usi
     };
     let (mut store, _) = pipeline::open_for_sync(&state_dir(root, None)).expect("store");
     let mut cache = Cache::open(root).expect("cache");
-    let source = pipeline::source(root, &config.source);
+    let source = pipeline::source(root, &config.source).unwrap();
     let chunker = pipeline::chunker();
     let stages = Stages {
         source: source.as_ref(),
         parser: &parser,
         chunker: chunker.as_ref(),
+        guard_empty: false,
+        allow_empty: false,
     };
     let embedded_before = embedder.embedded;
     let report = sync_stages(
@@ -397,12 +399,14 @@ fn sync_env(root: &Path, env: Option<&str>, embedder: &mut dyn Embedder) -> Resu
     let parser = pipeline::parser(root, &runner);
     let (mut store, _) = pipeline::open_for_sync(&state_dir(root, env))?;
     let mut cache = Cache::open(root)?;
-    let source = pipeline::source(root, &config.source);
+    let source = pipeline::source(root, &config.source).unwrap();
     let chunker = pipeline::chunker();
     let stages = Stages {
         source: source.as_ref(),
         parser: parser.as_ref(),
         chunker: chunker.as_ref(),
+        guard_empty: false,
+        allow_empty: false,
     };
     sync_stages(
         &stages,

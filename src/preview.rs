@@ -89,13 +89,15 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
     };
     let cache = Cache::open_read_only(root)?;
     let runner = pipeline::pdf_runner()?;
-    let source = pipeline::source(root, &config.source);
+    let source = pipeline::source(root, &config.source)?;
     let parser = pipeline::parser(root, &runner);
     let chunker = pipeline::chunker();
     let stages = Stages {
         source: source.as_ref(),
         parser: parser.as_ref(),
         chunker: chunker.as_ref(),
+        guard_empty: false,
+        allow_empty: false,
     };
     let listing = source.list()?;
     let mut skipped = listing.skipped;

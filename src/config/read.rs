@@ -15,6 +15,8 @@ use crate::error::{Error, Result};
 use crate::registry;
 use crate::rerank::RERANKERS;
 
+use super::remote as remote_source;
+
 /// Sections a file may hold at the top level, besides `env`.
 const SECTIONS: &[&str] = &[
     "source", "parse", "chunk", "embed", "store", "retrieve", "eval",
@@ -49,7 +51,7 @@ pub fn parse(path: &Path, text: &str) -> Result<File> {
     Ok(File { base, envs })
 }
 
-fn fail(path: &Path, message: impl Into<String>) -> Error {
+pub(super) fn fail(path: &Path, message: impl Into<String>) -> Error {
     Error::Config {
         path: path.to_path_buf(),
         message: message.into(),
@@ -279,12 +281,6 @@ fn argv(path: &Path, what: &str, value: &Value) -> Result<Vec<String>> {
 }
 
 fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {
-    check_keys(
-        path,
-        "[source]",
-        table,
-        &["type", "respect_gitignore", "watch"],
-    )?;
     let kind = choice(
         path,
         "source",
@@ -294,10 +290,36 @@ fn source(path: &Path, table: &Table, type_required: bool) -> Result<Source> {
         type_required,
         "local",
     )?;
+    if kind == "local" {
+        check_keys(
+            path,
+            "[source]",
+            table,
+            &["type", "respect_gitignore", "watch"],
+        )?;
+        return Ok(Source {
+            kind,
+            respect_gitignore: flag(path, "source", table, "respect_gitignore")?.unwrap_or(false),
+            watch: flag(path, "source", table, "watch")?.unwrap_or(true),
+            remote: None,
+        });
+    }
+    let keys = remote_source::keys(&kind);
+    check_keys(path, "[source]", table, &keys)?;
+    if flag(path, "source", table, "watch")? == Some(true) {
+        return Err(fail(
+            path,
+            format!(
+                "[source] watch = true is not supported for type {kind}: watching is local only"
+            ),
+        ));
+    }
+    let remote = remote_source::read(path, table, &kind)?;
     Ok(Source {
         kind,
         respect_gitignore: flag(path, "source", table, "respect_gitignore")?.unwrap_or(false),
-        watch: flag(path, "source", table, "watch")?.unwrap_or(true),
+        watch: false,
+        remote: Some(remote),
     })
 }
 
@@ -488,7 +510,7 @@ fn check_provider(path: &Path, embed: &Embed) -> Result<()> {
 }
 
 /// A variable name: letters, digits and `_`, not starting with a digit.
-fn valid_variable_name(name: &str) -> bool {
+pub(super) fn valid_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -544,11 +566,11 @@ fn retrieve(path: &Path, table: &Table) -> Result<Retrieve> {
     })
 }
 
-fn wrong(path: &Path, section: &str, key: &str, what: &str) -> Error {
+pub(super) fn wrong(path: &Path, section: &str, key: &str, what: &str) -> Error {
     fail(path, format!("[{section}] {key} must be {what}"))
 }
 
-fn text(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<String>> {
+pub(super) fn text(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<String>> {
     match table.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),

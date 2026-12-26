@@ -10,19 +10,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::cache::{self, Cache, Lookup, PARSE, VECTOR};
-use crate::chunk::{self, cut_for, Chars};
+use crate::cache::{self, Cache, Lookup, VECTOR};
+use crate::chunk::{self};
 use crate::commands::Commands;
 use crate::commands_consent;
 use crate::config;
 use crate::contract::{
-    Chunker, Commit, Content, Cut, Entry, FileRecord, Item, Measure, Parser, Source, Store,
-    CHUNKING_KEY, MODEL_KEY,
+    Chunker, Content, Entry, FileRecord, Parser, Source, Store, CHUNKING_KEY, MODEL_KEY,
 };
 
-use crate::embed::{Embedder, TokenMeasure};
+use crate::embed::Embedder;
 use crate::error::{Error, Result};
-use crate::frontmatter::Field;
 use crate::index;
 use crate::init::state_dir;
 use crate::lock::SyncLock;
@@ -31,7 +29,7 @@ use crate::vectors;
 use crate::Progress;
 
 mod chunking;
-pub(crate) use chunking::{chunk_changed, Chunked};
+pub(crate) use chunking::chunk_changed;
 
 /// Index key of the commands the files were read with (see [`crate::commands::Commands::state_text`]).
 pub const PARSE_COMMANDS_KEY: &str = "parse_commands";
@@ -70,6 +68,12 @@ pub struct Stages<'a> {
     pub source: &'a dyn Source,
     pub parser: &'a dyn Parser,
     pub chunker: &'a dyn Chunker,
+    /// A remote listing that comes back empty over a non-empty index is an error, not a
+    /// removal of every file: a service that answers with nothing is not an empty folder.
+    pub guard_empty: bool,
+    /// With `guard_empty`: `true` (the `--allow-empty` flag) lets an empty listing remove every
+    /// file the index holds.
+    pub allow_empty: bool,
 }
 
 /// Reads every Markdown and plain text file under `root`, embeds what is new and brings
@@ -85,15 +89,18 @@ pub fn sync_in(
     env: Option<&str>,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
-    sync_in_confirmed(root, env, false, progress)
+    sync_in_confirmed(root, env, false, false, progress)
 }
 
 /// Like [`sync_in`]. A remote service that is not this machine needs the person's
 /// confirmation first: `assume_yes` gives it (the `--yes` flag). Nothing is sent without it.
+/// `allow_empty` (the `--allow-empty` flag) lets a remote source that lists no files remove
+/// the files the index holds; without it that listing is refused.
 pub fn sync_in_confirmed(
     root: &Path,
     env: Option<&str>,
     assume_yes: bool,
+    allow_empty: bool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
@@ -101,7 +108,9 @@ pub fn sync_in_confirmed(
     confirm_remote(root, env, &config.embed, assume_yes, progress)?;
     let mut embedder = pipeline::embedder(root, &config.embed, progress)?;
     let runner = pipeline::pdf_runner()?;
-    sync_with_runner_in(root, env, embedder.as_mut(), progress, &runner)
+    let state = state_dir(root, env);
+    let _lock = SyncLock::acquire_in(&state, LOCK_WAIT)?.ok_or(Error::Busy)?;
+    sync_locked_with(root, env, embedder.as_mut(), progress, &runner, allow_empty)
 }
 
 /// Asks before a sync sends text to a remote host that is not this machine.
@@ -171,7 +180,7 @@ pub fn sync_with_runner_in(
 ) -> Result<SyncReport> {
     let state = state_dir(root, env);
     let _lock = SyncLock::acquire_in(&state, LOCK_WAIT)?.ok_or(Error::Busy)?;
-    sync_locked_with(root, env, embedder, progress, runner)
+    sync_locked_with(root, env, embedder, progress, runner, false)
 }
 
 /// The work of a sync, for a caller that already holds the [`SyncLock`].
@@ -190,7 +199,14 @@ pub fn sync_locked_in(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
-    sync_locked_with(root, env, embedder, progress, &pipeline::pdf_runner()?)
+    sync_locked_with(
+        root,
+        env,
+        embedder,
+        progress,
+        &pipeline::pdf_runner()?,
+        false,
+    )
 }
 
 /// Wires the default stages to the folder and its index, then runs the sync.
@@ -200,6 +216,7 @@ fn sync_locked_with(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
     runner: &PdfRunner,
+    allow_empty: bool,
 ) -> Result<SyncReport> {
     let config = config::load_env(root, env)?;
     sync_into(
@@ -209,6 +226,7 @@ fn sync_locked_with(
         embedder,
         progress,
         runner,
+        allow_empty,
     )
 }
 
@@ -222,6 +240,7 @@ pub fn sync_into(
     embedder: &mut dyn Embedder,
     progress: &mut dyn FnMut(Progress),
     runner: &PdfRunner,
+    allow_empty: bool,
 ) -> Result<SyncReport> {
     if embedder.dimensions() == 0 {
         // A remote service whose size was not configured tells it in its first answer.
@@ -232,13 +251,15 @@ pub fn sync_into(
         &config.parse,
         commands_consent::is_confirmed(root, &config.parse),
     );
-    let source = pipeline::source_with(root, &config.source, &commands.extensions());
+    let source = pipeline::source_with(root, &config.source, &commands.extensions())?;
     let parser = pipeline::parser_with(root, runner, commands);
     let chunker = pipeline::chunker();
     let stages = Stages {
         source: source.as_ref(),
         parser: parser.as_ref(),
         chunker: chunker.as_ref(),
+        guard_empty: config.source.remote.is_some(),
+        allow_empty,
     };
     let mut cache = Cache::open(root)?;
     let mut report = sync_stages(
@@ -259,6 +280,13 @@ pub fn sync_into(
     Ok(report)
 }
 
+mod batch;
+mod plan;
+
+pub(crate) use plan::{decide, same_stat};
+
+use batch::{batches, sync_batch, Run, Sinks, Totals};
+
 /// Runs one sync over the given stages and store. Only the contracts are used here.
 pub fn sync_stages(
     stages: &Stages,
@@ -270,6 +298,16 @@ pub fn sync_stages(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<SyncReport> {
     let listing = stages.source.list()?;
+    if stages.guard_empty && !stages.allow_empty && listing.items.is_empty() {
+        let held = store.files()?.len();
+        if held > 0 {
+            return Err(Error::Network {
+                message: format!(
+                    "the remote source listed no files, but the index holds {held}: nothing was removed. An empty bucket or folder is refused on purpose; `sync --allow-empty` removes the {held} files the index holds"
+                ),
+            });
+        }
+    }
     let mut skipped = listing.skipped;
     let model = embedder.model_id().to_owned();
     let chunking = config::chunking_text(chunk);
@@ -278,62 +316,65 @@ pub fn sync_stages(
     // The commands a file was read with are part of what it was read with: a change of them
     // reads every file again, and so does confirming commands that were pending.
     let state = stages.parser.state();
-    let rebuild = store.meta_get(MODEL_KEY)?.as_deref() != Some(model.as_str())
-        || store.meta_get(CHUNKING_KEY)?.as_deref() != Some(chunking.as_str())
+    let previous = (
+        store.meta_get(MODEL_KEY)?.unwrap_or_default(),
+        store.meta_get(CHUNKING_KEY)?.unwrap_or_default(),
+    );
+    let rebuild = previous.0 != model
+        || previous.1 != chunking
         || store.meta_get(PARSE_COMMANDS_KEY)?.unwrap_or_default() != state;
     let stored: HashMap<String, FileRecord> = store
         .files()?
         .into_iter()
         .map(|record| (record.path.clone(), record))
         .collect();
-    let plan = decide(
-        stages,
-        &listing.items,
-        &stored,
+    let present: HashSet<&str> = listing.items.iter().map(|item| item.rel.as_str()).collect();
+    let mut removed: Vec<String> = stored
+        .keys()
+        .filter(|path| !present.contains(path.as_str()))
+        .cloned()
+        .collect();
+    removed.sort();
+    let removed_count = removed.len();
+    // An empty index holds no old vectors to mix with new ones, so its settings are recorded
+    // with the first batch and an interrupted first sync resumes without reading again.
+    let keep_previous = !stored.is_empty();
+    if !keep_previous {
+        store.meta_set(PARSE_COMMANDS_KEY, &state)?;
+    }
+    let run = Run {
+        stages: *stages,
+        chunk,
+        provider,
+        model,
+        chunking,
+        previous,
+        keep_previous,
         rebuild,
-        cache,
-        &mut skipped,
-    )?;
-    cache.put_all(PARSE, &plan.parse_puts)?;
-    let (sentence_vectors, sentence_damaged) = if chunk.strategy == "semantic" {
-        sentence_vectors(&plan.changed, cache, embedder, provider, &model)?
-    } else {
-        (HashMap::new(), 0)
+        stored,
     };
-    let chunked = {
-        let token_measure = TokenMeasure(&*embedder);
-        let measure: &dyn Measure = if chunk.unit == "tokens" {
-            &token_measure
-        } else {
-            &Chars
-        };
-        let cut = Cut {
-            model: Some(&token_measure),
-            ..cut_for(chunk, measure)?
-        };
-        chunk_changed(&plan.changed, stages.chunker, &cut, &sentence_vectors)?
-    };
-    let vectors = embed_missing(
+    let mut io = Sinks {
         store,
         embedder,
         cache,
-        provider,
-        &chunked.passages,
-        &model,
         progress,
-    )?;
-    store.apply(&plan.commit(chunked, &model, &chunking))?;
-    store.meta_set(PARSE_COMMANDS_KEY, &state)?;
+    };
+    let mut totals = Totals::default();
+    let one_by_one = stages.guard_empty;
+    for batch in batches(&listing.items, one_by_one, removed) {
+        totals.add(&sync_batch(&run, &mut io, &batch, &mut skipped)?);
+    }
+    io.store.meta_set(PARSE_COMMANDS_KEY, &state)?;
     Ok(SyncReport {
-        files_read: plan.indexed,
-        passages: store.counts()?.passages,
-        embedded: vectors.embedded,
-        changed: plan.changed.len(),
-        added: plan.added,
-        removed: plan.removed.len(),
+        files_read: totals.indexed,
+        passages: io.store.counts()?.passages,
+        embedded: totals.embedded,
+        changed: totals.changed,
+        added: totals.added,
+        removed: removed_count,
         skipped,
         rebuilt: false,
-        damaged: plan.damaged + vectors.damaged + sentence_damaged,
+        damaged: totals.damaged,
     })
 }
 
@@ -417,219 +458,6 @@ fn sentence_vectors(
         })
         .collect::<Result<SentenceVectors>>()?;
     Ok((per_file, damaged))
-}
-
-/// What a sync found, file by file, before anything is written.
-#[derive(Debug, Default)]
-pub(crate) struct Plan {
-    /// Files to re-chunk: new, edited, or the whole folder after a model change. The content
-    /// is `None` when the file was read and skipped (empty, not UTF-8, scanned, encrypted).
-    pub(crate) changed: Vec<(FileRecord, Option<Content>)>,
-    /// Files with the same content whose size or time changed: only the record is written.
-    pub(crate) refreshed: Vec<FileRecord>,
-    /// Files that were indexed and are gone or no longer part of the collection.
-    pub(crate) removed: Vec<String>,
-    /// Files that are indexed after this sync.
-    pub(crate) indexed: usize,
-    /// Files read for the first time: no record of them was in the index.
-    pub(crate) added: usize,
-    /// Parsed text to write to the cache: the key and the encoded content of each parsed file.
-    pub(crate) parse_puts: Vec<(String, Vec<u8>)>,
-    /// Files whose parsed text was found in the cache.
-    pub(crate) parse_hits: usize,
-    /// Cache entries found damaged while planning.
-    pub(crate) damaged: usize,
-}
-
-impl Plan {
-    fn commit(&self, chunked: Chunked, model: &str, chunking: &str) -> Commit {
-        let drop_files = self
-            .removed
-            .iter()
-            .cloned()
-            .chain(self.changed.iter().map(|(record, _)| record.path.clone()))
-            .collect();
-        let files = self
-            .changed
-            .iter()
-            .map(|(record, content)| FileRecord {
-                fields_ok: fields_of(content).0,
-                ..record.clone()
-            })
-            .chain(self.refreshed.iter().cloned())
-            .collect();
-        let fields = self
-            .changed
-            .iter()
-            .map(|(record, content)| (record.path.clone(), fields_of(content).1))
-            .collect();
-        Commit {
-            drop_files,
-            passages: chunked.passages,
-            parents: chunked.parents,
-            files,
-            fields,
-            model: model.to_owned(),
-            chunking: chunking.to_owned(),
-        }
-    }
-}
-
-/// Compares the folder with the index. Only files whose size or time differ from the
-/// record are read; of those, a file whose content hash is unchanged is only refreshed.
-pub(crate) fn decide(
-    stages: &Stages,
-    items: &[Item],
-    stored: &HashMap<String, FileRecord>,
-    rebuild: bool,
-    cache: &Cache,
-    skipped: &mut Vec<(String, String)>,
-) -> Result<Plan> {
-    let present: HashSet<&str> = items.iter().map(|item| item.rel.as_str()).collect();
-    let mut plan = Plan {
-        removed: stored
-            .keys()
-            .filter(|path| !present.contains(path.as_str()))
-            .cloned()
-            .collect(),
-        ..Plan::default()
-    };
-    plan.removed.sort();
-    for item in items {
-        let row = stored.get(&item.rel);
-        match row {
-            Some(row) if !rebuild && same_stat(row, item) => {
-                if let Some(reason) = &row.skipped {
-                    skipped.push((item.rel.clone(), reason.clone()));
-                } else {
-                    plan.indexed += 1;
-                }
-            }
-            _ => {
-                if row.is_none() {
-                    plan.added += 1;
-                }
-                read_item(stages, item, row, rebuild, cache, &mut plan, skipped)?
-            }
-        }
-    }
-    Ok(plan)
-}
-
-/// Whether the record was made from an item with this size and change mark.
-pub(crate) fn same_stat(row: &FileRecord, item: &Item) -> bool {
-    row.size == item.size && item.mark == row.mtime_ns.to_string()
-}
-
-/// Reads one item whose metadata differs from its record and sorts it into the plan. An item
-/// whose content hash is the same as its record, and that was indexed, is not parsed again.
-fn read_item(
-    stages: &Stages,
-    item: &Item,
-    row: Option<&FileRecord>,
-    rebuild: bool,
-    cache: &Cache,
-    plan: &mut Plan,
-    skipped: &mut Vec<(String, String)>,
-) -> Result<()> {
-    let bytes = match stages.source.read(&item.rel) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            let reason = format!("unreadable: {}", reason_of(&err));
-            skipped.push((item.rel.clone(), reason.clone()));
-            plan.changed
-                .push((record_for(item, String::new(), Some(reason)), None));
-            return Ok(());
-        }
-    };
-    let hash = index::sha256_hex(&bytes);
-    // A record whose YAML block was unreadable, or that predates the fields, is read again.
-    let same_content =
-        row.is_some_and(|row| row.sha256 == hash && row.skipped.is_none() && row.fields_ok);
-    if same_content && !rebuild {
-        plan.refreshed.push(record_for(item, hash, None));
-        plan.indexed += 1;
-        return Ok(());
-    }
-    let key = cache::parse_key(
-        &hash,
-        &stages.parser.settings(&item.rel),
-        stages.parser.version(&item.rel),
-    );
-    if let Some(content) = cached_content(cache, &key, plan)? {
-        plan.changed
-            .push((record_for(item, hash, None), Some(content)));
-        plan.parse_hits += 1;
-        plan.indexed += 1;
-        return Ok(());
-    }
-    match stages.parser.parse(&item.rel, &bytes) {
-        Err(reason) => {
-            skipped.push((item.rel.clone(), reason.clone()));
-            plan.changed
-                .push((record_for(item, hash, Some(reason)), None));
-        }
-        Ok(content) => {
-            if let Ok(value) = serde_json::to_vec(&content) {
-                plan.parse_puts.push((key, value));
-            }
-            plan.changed
-                .push((record_for(item, hash, None), Some(content)));
-            plan.indexed += 1;
-        }
-    }
-    Ok(())
-}
-
-/// The parsed text stored under `key`. A damaged entry, or one that no longer decodes, is
-/// counted in the plan and gives `None`, so the file is parsed again.
-fn cached_content(cache: &Cache, key: &str, plan: &mut Plan) -> Result<Option<Content>> {
-    match cache.get(PARSE, key)? {
-        Lookup::Hit(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(content) => Ok(Some(content)),
-            Err(_) => {
-                plan.damaged += 1;
-                Ok(None)
-            }
-        },
-        Lookup::Damaged => {
-            plan.damaged += 1;
-            Ok(None)
-        }
-        Lookup::Miss => Ok(None),
-    }
-}
-
-/// The text of a source error as a reason: the operating system's message for a file.
-fn reason_of(err: &Error) -> String {
-    match err {
-        Error::Io { source, .. } => source.to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn record_for(item: &Item, sha256: String, skipped: Option<String>) -> FileRecord {
-    FileRecord {
-        path: item.rel.clone(),
-        size: item.size,
-        // The index keeps the change mark as a number; a mark that is not one is stored as
-        // zero, so the file is read again on the next sync and its hash decides.
-        mtime_ns: item.mark.parse().unwrap_or(0),
-        sha256,
-        skipped,
-        fields_ok: true,
-    }
-}
-
-/// Whether a file's fields could be read, and the fields. A file that was not parsed has none,
-/// and no block to misread.
-fn fields_of(content: &Option<Content>) -> (bool, Vec<Field>) {
-    match content {
-        Some(Content::Text {
-            fields, fields_ok, ..
-        }) => (*fields_ok, fields.clone()),
-        _ => (true, Vec::new()),
-    }
 }
 
 /// What embedding a sync's passages took: vectors computed, and cache entries found damaged.
@@ -782,7 +610,39 @@ pub fn eta(elapsed: Duration, done: usize, total: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::plan::mark_number;
     use super::*;
+    use crate::contract::Item;
+
+    #[test]
+    fn a_local_mark_is_kept_as_its_number_and_other_marks_are_hashed() {
+        assert_eq!(
+            mark_number("1700000000000000000"),
+            1_700_000_000_000_000_000
+        );
+        let etag = mark_number("\"9f2c\"");
+        assert_eq!(etag, mark_number("\"9f2c\""));
+        assert_ne!(etag, mark_number("\"9f2d\""));
+        assert!(etag >= 0);
+    }
+
+    #[test]
+    fn an_empty_mark_never_counts_as_the_same_file() {
+        let row = FileRecord {
+            path: "a.md".into(),
+            size: 3,
+            mtime_ns: mark_number(""),
+            sha256: String::new(),
+            skipped: None,
+            fields_ok: true,
+        };
+        let item = Item {
+            rel: "a.md".into(),
+            size: 3,
+            mark: String::new(),
+        };
+        assert!(!same_stat(&row, &item));
+    }
 
     #[test]
     fn eta_scales_the_average_time_per_passage() {

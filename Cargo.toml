@@ -38,6 +38,8 @@ notify = "8"
 rmcp = { version = "3.11", default-features = false, features = ["server", "macros", "transport-io"] }
 tokio = { version = "1", features = ["rt", "macros", "io-std"] }
 toml_edit = "0.22"
+# Remote sources (`[source] type` = s3, azblob, gdrive): only the services the spec names.
+opendal = { version = "0.60", default-features = false, features = ["services-s3", "services-azblob", "services-gdrive", "services-memory", "http-transport-reqwest", "executors-tokio", "reqsign-rustcrypto"] }
 
 # ONNX Runtime. On Linux it is loaded at run time from ~/.basalt (never linked),
 # so the binary stays small and runs on glibc 2.35. Elsewhere ort fetches its own build.

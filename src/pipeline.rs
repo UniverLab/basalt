@@ -14,6 +14,7 @@ use crate::error::{Error, Result};
 use crate::index::Index;
 use crate::parse::Documents;
 pub use crate::pdf::child::PdfRunner;
+use crate::remote::{process_env, RemoteSource};
 use crate::retrieve::{HybridRetriever, Second};
 use crate::scan::LocalFolder;
 use crate::Progress;
@@ -62,9 +63,9 @@ pub fn model_footprint(home: &Path) -> ModelFootprint {
     ModelFootprint { downloaded, bytes }
 }
 
-/// The local folder that a sync reads.
-pub fn source<'a>(root: &'a Path, settings: &'a config::Source) -> Box<dyn Source + 'a> {
-    Box::new(LocalFolder::new(root, settings))
+/// The source a sync reads: the local folder, or the remote service `[source]` names.
+pub fn source<'a>(root: &'a Path, settings: &'a config::Source) -> Result<Box<dyn Source + 'a>> {
+    source_with(root, settings, &[])
 }
 
 /// The parser that turns the files of `root` into content, reading PDFs through `reader`.
@@ -86,8 +87,18 @@ pub fn source_with<'a>(
     root: &'a Path,
     settings: &'a config::Source,
     extensions: &[String],
-) -> Box<dyn Source + 'a> {
-    Box::new(LocalFolder::new(root, settings).with_extensions(extensions))
+) -> Result<Box<dyn Source + 'a>> {
+    match &settings.remote {
+        Some(remote) => {
+            let source = RemoteSource::new(remote, &process_env)?
+                .with_extensions(extensions)
+                .with_gitignore(settings.respect_gitignore);
+            Ok(Box::new(source))
+        }
+        None => Ok(Box::new(
+            LocalFolder::new(root, settings).with_extensions(extensions),
+        )),
+    }
 }
 
 /// The chunker that cuts parsed content into passages.
@@ -117,7 +128,7 @@ pub fn retriever_with<'a>(alpha: f64, rerank: Option<Second<'a>>) -> Box<dyn Ret
 
 /// The files a sync would see under `root`, listed through the default source. Nothing is read.
 pub fn listing(root: &Path, settings: &config::Source) -> Result<Listing> {
-    source(root, settings).list()
+    source(root, settings)?.list()
 }
 
 /// Opens an index that `sync` has already built; fails when there is none.

@@ -165,6 +165,7 @@ fn a_pdf_hit_cites_its_page_and_has_no_lines_in_json() {
             .into_iter()
             .map(|hit| CollectionHit {
                 collection: "papers".to_owned(),
+                uri: None,
                 hit,
             })
             .collect(),

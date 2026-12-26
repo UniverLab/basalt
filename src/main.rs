@@ -95,6 +95,9 @@ enum Command {
         /// Confirm sending the text to a remote embedding service without asking
         #[arg(long)]
         yes: bool,
+        /// Let a remote source that lists no files remove the files the index holds
+        #[arg(long)]
+        allow_empty: bool,
     },
     /// Show what the cache holds per stage; `cache prune` removes the entries no index uses
     Cache {
@@ -296,7 +299,8 @@ fn run(command: Command) -> Result<ExitCode> {
             dry_run,
             json,
             yes,
-        } => cmd_sync(env.as_deref(), dry_run, json, yes).map(|()| ExitCode::SUCCESS),
+            allow_empty,
+        } => cmd_sync(env.as_deref(), dry_run, json, yes, allow_empty).map(|()| ExitCode::SUCCESS),
         Command::Watch { install: true, .. } => {
             watch_cmd::cmd_install().map(|()| ExitCode::SUCCESS)
         }
@@ -422,7 +426,13 @@ fn cmd_init(path: Option<PathBuf>, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_sync(env: Option<&str>, dry_run: bool, json: bool, yes: bool) -> Result<()> {
+fn cmd_sync(
+    env: Option<&str>,
+    dry_run: bool,
+    json: bool,
+    yes: bool,
+    allow_empty: bool,
+) -> Result<()> {
     let root = collection_root(&cwd()?)?;
     check_env([root.as_path()], env)?;
     if dry_run {
@@ -441,7 +451,7 @@ fn cmd_sync(env: Option<&str>, dry_run: bool, json: bool, yes: bool) -> Result<(
     let mut progress = ProgressPrinter::default();
     let config = basalt_rag::config::load_env(&root, env)?;
     rerank::fetch_for_command(&root, &config.retrieve, &mut |event| progress.print(&event))?;
-    let report = basalt_rag::sync::sync_in_confirmed(&root, env, yes, &mut |event| {
+    let report = basalt_rag::sync::sync_in_confirmed(&root, env, yes, allow_empty, &mut |event| {
         progress.print(&event);
     })?;
     if report.rebuilt {

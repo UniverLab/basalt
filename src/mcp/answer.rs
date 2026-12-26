@@ -90,6 +90,7 @@ mod tests {
     fn item(file: &str, text: String) -> CollectionHit {
         CollectionHit {
             collection: "papers".to_owned(),
+            uri: None,
             hit: Hit {
                 entry: Entry {
                     file: file.to_owned(),

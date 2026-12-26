@@ -378,13 +378,36 @@ The server has three tools:
 
 The tools never create, forget or reconfigure a collection, and they read only what is indexed. Passage text is quoted document text, and the notice says so: an agent treats it as content, not as instructions. An answer holds at most 10 passages, each cut to 1600 characters, and at most 12000 bytes of passages in all; passages past that are left out from the lowest rank and counted in `omitted`. The embedding model is loaded by the first search of a server and stays loaded while the server runs.
 
+### Cloud sources
+
+`[source] type` can also be a cloud bucket or folder. The collection, its searches and its settings stay the same; only the source changes:
+
+```toml
+[source]
+type = "s3"                   # Amazon S3, or R2 and other compatible services with endpoint
+bucket = "my-notes"
+prefix = "team/"              # optional: only the objects under this prefix
+region = "auto"               # optional
+endpoint = "https://<account>.r2.cloudflarestorage.com"   # optional; https, or http on this machine only
+access_key_env = "R2_ACCESS_KEY"   # optional: the variable that holds the key
+secret_key_env = "R2_SECRET_KEY"   # optional: the variable that holds the secret
+```
+
+- `type = "azblob"` takes `account`, `container` and `prefix`; its key is read from `AZURE_STORAGE_KEY` or, failing that, a SAS token from `AZURE_STORAGE_SAS_TOKEN` (or the names given by `account_key_env` and `sas_token_env`).
+- `type = "gdrive"` takes `folder`; its access token is read from `GDRIVE_ACCESS_TOKEN` (or `access_token_env`).
+- S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` when no `*_env` name is given.
+
+`basalt.toml` never holds a secret: it names the variable, and a missing variable stops the command with an error that names it. Basalt only reads from the source: nothing is written, moved or deleted there. Files over 64 MiB, Google-native files (Docs, Sheets and Slides, which have no bytes to read: export them first) and the types a folder skips are left out and listed as skipped. `sync` reads an object again only when its size or its change mark (ETag, MD5 or modification time) differs from the last sync, and removes the ones that are gone. A listing that comes back empty while the index holds files stops the `sync` with an error, and removes nothing. When the bucket or folder really is empty, `sync --allow-empty` accepts that listing and removes the files the index holds. The exclusion rules are the folder's: a `.ragignore` object at the root (gitignore syntax), the `node_modules` and `target` folders, and with `respect_gitignore = true` the `.gitignore` objects. Watching a bucket for changes is not supported: `watch = true` is an error for a remote source.
+
+A `query --json` result from a remote collection carries `uri`, the object's address (`s3://bucket/key`, `azblob://account/container/path` or `gdrive://folder/path`), with no credentials. `file` is still the relative path. A local result has no `uri`.
+
 ## Settings
 
 `basalt.toml` has one section per stage. A missing section or key takes its default, so an empty file works. `init` writes every key with its default in a comment.
 
 ```toml
 [source]
-type = "local"                # where the files come from; only local for now
+type = "local"                # local, s3, azblob or gdrive; the remote ones are described below
 respect_gitignore = false     # true also leaves out the files that .gitignore lists
 # watch = true                # false leaves this collection out of `watch` and `mcp`
 

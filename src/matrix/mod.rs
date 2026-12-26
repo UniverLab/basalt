@@ -207,6 +207,7 @@ fn build_and_score(
         model.as_mut(),
         &mut *deps.progress,
         &runner,
+        false,
     )?;
     let report = eval::score(
         root,

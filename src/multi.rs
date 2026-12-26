@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, Remote};
 use crate::embed::EmbedderSource;
 use crate::error::{Error, Result};
 use crate::filter::Filter;
@@ -13,6 +13,7 @@ use crate::freshness::{refresh_in, Freshness};
 use crate::fuse::{rrf, RRF_K};
 use crate::init::state_dir;
 use crate::query::{self, hit_json, query_with, verify_model_in, Hit, Mode, Models, JSON_VERSION};
+use crate::remote;
 use crate::rerank::Reranker;
 use crate::Progress;
 
@@ -34,6 +35,14 @@ pub fn settings_of(selection: &[(String, PathBuf)], env: Option<&str>) -> Result
 pub struct CollectionHit {
     pub collection: String,
     pub hit: Hit,
+    /// The address of the file in its remote service, without credentials. `None` for a
+    /// local folder.
+    pub uri: Option<String>,
+}
+
+/// The remote service a collection reads, when its `basalt.toml` names one.
+fn remote_of(folder: &Path, env: Option<&str>) -> Option<Remote> {
+    config::load_env(folder, env).ok()?.source.remote
 }
 
 /// A collection that could not answer: its name, a stable code and a message.
@@ -103,10 +112,14 @@ pub fn search(
                 answer
                     .missing_fields
                     .extend(missing.into_iter().map(|field| (name.clone(), field)));
+                let remote = remote_of(folder, request.env);
                 groups.push(
                     hits.into_iter()
                         .map(|hit| CollectionHit {
                             collection: name.clone(),
+                            uri: remote
+                                .as_ref()
+                                .map(|remote| remote::address(remote, &hit.entry.file)),
                             hit,
                         })
                         .collect(),
@@ -245,6 +258,9 @@ pub fn collection_hit_json(item: &CollectionHit) -> Value {
     let mut value = hit_json(&item.hit);
     if let Value::Object(map) = &mut value {
         map.insert("collection".to_owned(), json!(item.collection));
+        if let Some(uri) = &item.uri {
+            map.insert("uri".to_owned(), json!(uri));
+        }
     }
     value
 }
@@ -266,6 +282,7 @@ mod tests {
 
     fn item(collection: &str, file: &str) -> CollectionHit {
         CollectionHit {
+            uri: None,
             collection: collection.to_owned(),
             hit: Hit {
                 entry: Entry {
@@ -339,5 +356,23 @@ mod tests {
         assert_eq!(value["results"][0]["collection"], "papers");
         assert_eq!(value["problems"][0]["collection"], "notes");
         assert_eq!(value["problems"][0]["code"], "missing_folder");
+    }
+
+    #[test]
+    fn a_remote_hit_carries_its_uri_and_a_local_one_does_not() {
+        let mut remote = item("cloud", "a.md");
+        remote.uri = Some("s3://notes/team/a.md".to_owned());
+        assert_eq!(collection_hit_json(&remote)["uri"], "s3://notes/team/a.md");
+        let local = item("papers", "b.md");
+        assert!(collection_hit_json(&local).get("uri").is_none());
+    }
+
+    #[test]
+    fn the_address_of_a_remote_file_names_its_place_without_credentials() {
+        let remote = Remote::Gdrive {
+            folder: "/docs/".into(),
+            access_token_env: Some("MY_TOKEN".into()),
+        };
+        assert_eq!(remote::address(&remote, "x/a.md"), "gdrive://docs/x/a.md");
     }
 }
