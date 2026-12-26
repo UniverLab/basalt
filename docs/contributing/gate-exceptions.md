@@ -1,6 +1,6 @@
 # Gate exceptions
 
-The `guards` check of `scripts/gates.sh` fails a change that adds an `#[allow]`, an `#[expect]` or a coverage exclusion in `src/`, removes or ignores a test or a proof, removes an `ael.Forbid`, or weakens a threshold. A finding is lifted only by a row below that names the file, the rule and the reason. A row counts only when it is already in the base commit: a change cannot excuse itself, and the maintainer adds rows in a commit of their own.
+The `guards` check of `scripts/gates.sh` fails a change that adds an `#[allow]`, an `#[expect]` or a coverage exclusion in `crates/*/src/`, removes or ignores a test or a proof, removes an `ael.Forbid`, or weakens a threshold. A finding is lifted only by a row below that names the file, the rule and the reason. A row counts only when it is already in the base commit: a change cannot excuse itself, and the maintainer adds rows in a commit of their own.
 
 Rules: `allow`, `test`, `forbid`, `threshold`, `ael`.
 

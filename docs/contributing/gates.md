@@ -6,7 +6,7 @@ Pinned tools: Kani 0.68.0, ael 0.2.0, cargo-llvm-cov 0.8.7.
 
 ## lints
 
-Protects against panics and silent truncation. `Cargo.toml` carries a `[lints]` table that denies, in library and binary code: `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `unreachable!`, indexing and slicing that can panic, string slicing, lossy integer casts (`cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`) and `unsafe` code. Tests are exempt: `clippy.toml` allows the panicking lints in tests. The one `unsafe` block, which registers sqlite-vec, is in `crates/basalt-core/src/sqlite_ext.rs` alone, under a scoped `#[allow(unsafe_code)]` listed in `gate-exceptions.md`.
+Protects against panics and silent truncation. The workspace `Cargo.toml` carries a `[workspace.lints]` table, which every crate takes with `[lints] workspace = true`, and it denies, in library and binary code: `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `unreachable!`, indexing and slicing that can panic, string slicing, lossy integer casts (`cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`) and `unsafe` code. Tests are exempt: `clippy.toml` allows the panicking lints in tests. The one `unsafe` block, which registers sqlite-vec, is in `crates/basalt-core/src/sqlite_ext.rs` alone, under a scoped `#[allow(unsafe_code)]` listed in `gate-exceptions.md`.
 
 Run alone: `scripts/gates.sh lints`.
 
