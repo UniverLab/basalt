@@ -4,7 +4,7 @@ description = "The Basalt engine: turns a folder of notes into a searchable coll
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
 
 [lib]
 name = "basalt_core"

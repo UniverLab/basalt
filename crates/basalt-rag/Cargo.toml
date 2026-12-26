@@ -4,7 +4,8 @@ description = "Turn a folder of notes into a searchable collection, from the ter
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
+readme = "../../README.md"
 
 [lib]
 name = "basalt_rag"
@@ -15,7 +16,7 @@ name = "basalt-rag"
 path = "src/main.rs"
 
 [dependencies]
-basalt-core = { path = "../basalt-core", features = ["source-s3", "source-azblob", "source-gdrive", "store-pgvector", "store-qdrant"] }
+basalt-core = { version = "0.1.0", path = "../basalt-core", features = ["source-s3", "source-azblob", "source-gdrive", "store-pgvector", "store-qdrant"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
