@@ -33,7 +33,7 @@ In a run of all checks the proofs run only when a file changed against the base 
 
 The base is the argument of `scripts/gates.sh proofs-needed [base]`, else `GATES_BASE`, else `origin/main`, else `main`; with no base the proofs run. A skip prints `proofs skipped` with the base and the reason, counts as passed and does not need Kani. `GATES_PROOFS=always` runs them whatever changed, and `.github/workflows/gates.yml` sets it, so every pull request is proved. `scripts/gates.sh proofs-needed [base]` prints `yes` or `no` with the reason and runs nothing else.
 
-A release, once its workflow exists, runs `scripts/gates.sh proofs` before it publishes.
+A release runs `scripts/gates.sh proofs` before it publishes: the `proofs` job of `.github/workflows/release.yml` runs it, and the release job waits for it.
 
 To add a proof, add a `#[kani::proof]` harness with `kani::any()` inputs within the bounds, assume the bounds, and add at least one `kani::cover!` for the interesting case. Removing a proof is a `guards` finding.
 
