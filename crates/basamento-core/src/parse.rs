@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::commands::Commands;
+use crate::commands::{Commands, PdfReader};
 use crate::contract::{Content, Parser};
 use crate::frontmatter;
 use crate::pdf::child::PdfRunner;
@@ -115,13 +115,37 @@ fn markdown_content(text: &str) -> Content {
     }
 }
 
-/// The paragraphs of a PDF, read in a child process; or the reason it is skipped.
+/// The paragraphs of a PDF, read by the reader `[parse] pdf` chooses; or the reason it is
+/// skipped. A built-in reader runs in a child process.
 fn pdf_content(path: &Path, runner: &PdfRunner, commands: &Commands) -> Result<Content, String> {
-    match runner.extract(path)? {
+    let text = match &commands.pdf {
+        PdfReader::Default => runner.extract(path)?,
+        PdfReader::Lopdf => runner.extract_lopdf(path)?,
+        PdfReader::Custom(_, argv) => return custom_content(path, argv, commands),
+    };
+    match text {
         PdfText::Pages(pages) => pages_content(path, pages, commands),
         PdfText::Scanned => Err(SCANNED.to_owned()),
         PdfText::Encrypted => Err("encrypted".to_owned()),
     }
+}
+
+/// The text of a PDF that a custom reader command gave. Its output is the whole text; a form
+/// feed separates the pages. One trailing form feed is ignored, and an empty page keeps its
+/// number, so a page with no text still goes to OCR.
+fn custom_content(path: &Path, argv: &[String], commands: &Commands) -> Result<Content, String> {
+    commands.check_allowed()?;
+    let output = commands.run_raw(argv, path, None)?;
+    if !output.contains('\u{c}') {
+        let text = output.trim();
+        if text.is_empty() {
+            return pages_content(path, vec![String::new()], commands);
+        }
+        return Ok(plain(text.to_owned()));
+    }
+    let body = output.strip_suffix('\u{c}').unwrap_or(&output);
+    let pages: Vec<String> = body.split('\u{c}').map(str::to_owned).collect();
+    pages_content(path, pages, commands)
 }
 
 /// The text of the pages of a PDF. Pages with no text go to the OCR command when one is

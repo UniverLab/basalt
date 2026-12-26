@@ -3,7 +3,7 @@
 //! asks again. The file lies outside the collection on purpose: a downloaded folder cannot
 //! confirm its own commands.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,10 @@ struct Record {
     /// Canonical folder path to the fingerprint of the commands confirmed for it.
     #[serde(default)]
     folders: BTreeMap<String, String>,
+    /// Canonical folder path to every fingerprint confirmed for it. A matrix confirms several
+    /// command sets at once, so one folder can hold more than one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    confirmed: BTreeMap<String, Vec<String>>,
 }
 
 /// The file that holds the confirmations, under the person's home folder.
@@ -62,13 +66,23 @@ fn save(record: &Record) -> Result<()> {
 #[must_use]
 pub fn is_confirmed(root: &Path, parse: &Parse) -> bool {
     let fingerprint = fingerprint(parse);
-    load().folders.get(&folder_key(root)) == Some(&fingerprint)
+    let record = load();
+    let folder = folder_key(root);
+    record.folders.get(&folder) == Some(&fingerprint)
+        || record
+            .confirmed
+            .get(&folder)
+            .is_some_and(|list| list.contains(&fingerprint))
 }
 
 /// Records that the commands of `parse` are confirmed for `root`.
 pub fn confirm(root: &Path, parse: &Parse) -> Result<()> {
     let mut record = load();
-    record.folders.insert(folder_key(root), fingerprint(parse));
+    let list = record.confirmed.entry(folder_key(root)).or_default();
+    let fingerprint = fingerprint(parse);
+    if !list.contains(&fingerprint) {
+        list.push(fingerprint);
+    }
     save(&record)
 }
 
@@ -84,22 +98,54 @@ pub fn confirm_for_sync(
     assume_yes: bool,
     approve: &mut dyn FnMut(&Prompt) -> Answer,
 ) -> Result<()> {
-    if is_confirmed(root, parse) || (parse.commands.is_empty() && parse.ocr.is_empty()) {
+    confirm_all(root, &[parse], assume_yes, approve)
+}
+
+/// Like [`confirm_for_sync`], for several `[parse]` settings at once (a matrix runs each one):
+/// the commands not yet confirmed are shown in one question, and each one is recorded when the
+/// person answers yes.
+///
+/// # Errors
+/// Fails when the person does not confirm, or when there is no one to ask.
+pub fn confirm_all(
+    root: &Path,
+    parses: &[&Parse],
+    assume_yes: bool,
+    approve: &mut dyn FnMut(&Prompt) -> Answer,
+) -> Result<()> {
+    let pending: Vec<&Parse> = parses
+        .iter()
+        .copied()
+        .filter(|parse| parse.runs_commands() && !is_confirmed(root, parse))
+        .collect();
+    if pending.is_empty() {
         return Ok(());
     }
     if !assume_yes {
-        ask(parse, approve)?;
+        ask(&pending, approve)?;
     }
-    confirm(root, parse)
+    for parse in pending {
+        confirm(root, parse)?;
+    }
+    Ok(())
 }
 
-fn ask(parse: &Parse, approve: &mut dyn FnMut(&Prompt) -> Answer) -> Result<()> {
+fn ask(parses: &[&Parse], approve: &mut dyn FnMut(&Prompt) -> Answer) -> Result<()> {
     let mut question = String::from("This collection runs these commands to read files:\n");
-    for (ext, argv) in &parse.commands {
-        question.push_str(&format!("  .{ext}: {}\n", argv.join(" ")));
-    }
-    if !parse.ocr.is_empty() {
-        question.push_str(&format!("  OCR (PDF pages): {}\n", parse.ocr.join(" ")));
+    let mut shown = HashSet::new();
+    for parse in parses {
+        if !shown.insert(fingerprint(parse)) {
+            continue;
+        }
+        for (ext, argv) in &parse.commands {
+            question.push_str(&format!("  .{ext}: {}\n", argv.join(" ")));
+        }
+        if !parse.ocr.is_empty() {
+            question.push_str(&format!("  OCR (PDF pages): {}\n", parse.ocr.join(" ")));
+        }
+        if let Some((name, argv)) = parse.custom_reader() {
+            question.push_str(&format!("  PDF reader {name}: {}\n", argv.join(" ")));
+        }
     }
     question.push_str("Run them?");
     match approve(&Prompt::yes_or_no(&question)) {

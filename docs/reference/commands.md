@@ -240,7 +240,7 @@ When `rerank` is on in `basamento.toml`, `eval` adds one more row, `reranked`: h
 
 #### Choosing a configuration: `eval --matrix`
 
-`[eval.matrix]` lists the values to compare, one key per setting of `[chunk]`, `[embed]` or `[retrieve]`, written as `"section.key"`:
+`[eval.matrix]` lists the values to compare, one key per setting of `[chunk]`, `[embed]`, `[retrieve]` or `[parse]`, written as `"section.key"`:
 
 ```toml
 [eval.matrix]
@@ -249,6 +249,8 @@ When `rerank` is on in `basamento.toml`, `eval` adds one more row, `reranked`: h
 ```
 
 `basamento eval --matrix` measures every valid combination over the same questions and prints a table ordered by nDCG@k, then recall@k. Each combination is built in a temporary index under `.basamento/matrix/`, sharing the cache with the collection; the collection's own index does not change. Before it starts, the command prints the number of combinations, how many chunking and embedding settings are computed once and reused, and the estimated tokens to embed. A combination the settings check refuses is listed with its reason and not run.
+
+`[eval.matrix]` may also vary `parse.pdf`, `parse.ocr` and `parse.timeout_seconds`, each with a list of values (`parse.ocr` values are command lists, and `[]` means none). Combinations that differ only in later stages share the parsed text, and each row is labelled with its PDF reader. When the matrix runs commands (a custom PDF reader, `[parse.commands]` or `ocr`), it asks once, before it starts, to confirm all of them.
 
 Combinations whose nDCG@k cannot be told apart from the first row (a paired bootstrap over the questions, 95 %, fixed seed) are marked `tied`. The winner is the tied row with the lowest median query time, rounded to 10 ms, then the smallest index. With fewer than 30 questions the table says the comparison is weak. More than 64 combinations need `--max-combinations N`. `--write` saves the winner into `basamento.toml`, keeping the comments; `--json` prints everything, with `json_version`, `k`, `questions`, `weak`, `invalid` and `combinations`.
 

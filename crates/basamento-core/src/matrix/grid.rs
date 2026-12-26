@@ -60,6 +60,18 @@ pub fn label(settings: &[Setting]) -> String {
         .join(" ")
 }
 
+/// The label of a combination as its row shows it: the settings, plus the PDF reader it reads
+/// with when the matrix does not vary `parse.pdf` (the reader then comes from the base settings).
+#[must_use]
+pub fn combo_label(combo: &Combo) -> String {
+    let text = label(&combo.settings);
+    if combo.settings.iter().any(|(key, _)| key == "parse.pdf") {
+        return text;
+    }
+    let reader = config::readers::resolved_name(&combo.config.parse);
+    format!("{text} parse.pdf={reader}").trim_start().to_owned()
+}
+
 /// Expands `matrix` over `base`. Each combination is written as TOML and read back with the
 /// settings check, so a value the check refuses becomes an [`Invalid`] with its reason.
 pub fn expand(path: &Path, base: &Config, matrix: &BTreeMap<String, Vec<Value>>) -> Result<Grid> {

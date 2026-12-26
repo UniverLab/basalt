@@ -6,6 +6,7 @@
 
 pub mod env;
 pub mod read;
+pub mod readers;
 pub mod remote;
 pub mod render;
 pub mod store;
@@ -221,6 +222,32 @@ pub struct Parse {
     /// Limit of each command run, in seconds. Each page of OCR is one run.
     #[serde(skip_serializing_if = "is_default_timeout")]
     pub timeout_seconds: u64,
+    /// Reader of PDF files: `pdf-extract` (the default), `lopdf`, or a name in `readers`. `None`
+    /// means the default, so a collection that does not set it keeps the same cache keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<String>,
+    /// Custom PDF readers: name to command, in the form of `commands`. Its standard output is the
+    /// text; a form feed separates the pages.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub readers: BTreeMap<String, Vec<String>>,
+}
+
+impl Parse {
+    /// The custom PDF reader chosen by `pdf`: its name and command. `None` for the default
+    /// readers (`pdf-extract`, `lopdf`) and when no reader is chosen.
+    #[must_use]
+    pub fn custom_reader(&self) -> Option<(&str, &[String])> {
+        let name = self.pdf.as_deref()?;
+        let argv = self.readers.get(name)?;
+        Some((name, argv.as_slice()))
+    }
+
+    /// Whether any command of this `[parse]` would run: a command, an OCR command, or a custom
+    /// PDF reader. Those need the person's confirmation first.
+    #[must_use]
+    pub fn runs_commands(&self) -> bool {
+        !self.commands.is_empty() || !self.ocr.is_empty() || self.custom_reader().is_some()
+    }
 }
 
 /// The default limit of a command run, in seconds.
@@ -374,6 +401,8 @@ impl Default for Config {
                 commands: BTreeMap::new(),
                 ocr: Vec::new(),
                 timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+                pdf: None,
+                readers: BTreeMap::new(),
             },
             chunk: Chunk {
                 max_passage_chars: 1600,

@@ -155,7 +155,7 @@ fn an_interrupted_matrix_continues_from_its_records() {
     record::append(
         &folder,
         &Record {
-            settings: grid::label(&plan.grid.valid[0].settings),
+            settings: grid::combo_label(&plan.grid.valid[0]),
             recall: 0.5,
             mrr: 0.5,
             ndcg: 0.25,

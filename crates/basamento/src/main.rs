@@ -142,6 +142,9 @@ enum Command {
     /// Read one PDF and print its text as JSON; `sync` runs this in a child process
     #[command(name = "internal-pdf-extract", hide = true)]
     InternalPdfExtract {
+        /// Read with lopdf alone, as `[parse] pdf = "lopdf"` asks
+        #[arg(long)]
+        lopdf: bool,
         /// The PDF to read
         path: PathBuf,
     },
@@ -351,9 +354,11 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Config { json, env } => {
             cmd_config(json, env.as_deref()).map(|()| ExitCode::SUCCESS)
         }
-        Command::InternalPdfExtract { path } => basamento_core::pdf::child::run_child(&path)
-            .map_err(Error::Internal)
-            .map(|()| ExitCode::SUCCESS),
+        Command::InternalPdfExtract { lopdf, path } => {
+            basamento_core::pdf::child::run_child(&path, lopdf)
+                .map_err(Error::Internal)
+                .map(|()| ExitCode::SUCCESS)
+        }
         Command::Query {
             words,
             json,
@@ -575,6 +580,9 @@ fn cmd_config(json: bool, env: Option<&str>) -> Result<()> {
         println!("{}", basamento_core::config::render::json(&config)?);
     } else {
         print!("{}", basamento_core::config::render::text(&config)?);
+        // A comment, so the text above still reads back as the same settings.
+        let reader = basamento_core::config::readers::resolved_name(&config.parse);
+        println!("# pdf reader: {reader}");
     }
     Ok(())
 }

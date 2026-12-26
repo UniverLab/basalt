@@ -34,6 +34,8 @@ Every key of `basamento.toml` with its default, and the settings that go with th
 | `timeout_seconds` | `120` | Limit of each command run, in seconds (1 or more) |
 | `ocr` | none | Command for PDF pages with no text; `{page}` when present |
 | `commands` | none | A table under `[parse.commands]`: each extension (`docx = [...]`) maps to the command that reads it, with `{input}` for the file |
+| `pdf` | `pdf-extract` | The reader of PDF files: `pdf-extract`, `lopdf`, or a name in `[parse.readers]`; see [PDF readers](#pdf-readers) |
+| `readers` | none | A table under `[parse.readers]`: each name maps to a command in the form of `[parse.commands]`, read as a PDF reader |
 
 ### `[chunk]`
 
@@ -169,6 +171,34 @@ result = RapidOCR()(page.render(scale=200 / 72).to_numpy())
 print("\n".join(result.txts or []))
 ```
 
+### PDF readers
+
+`pdf = "pdf-extract"` (the default) reads each page with `pdf-extract`, which places the spaces
+from glyph positions, and falls back to `lopdf` when that fails. `pdf = "lopdf"` reads with `lopdf`
+alone. Any other value must be a name in `[parse.readers]`, or `sync` and `config` refuse the file
+and list the valid names. The names `pdf-extract` and `lopdf` cannot be used in `[parse.readers]`.
+
+```toml
+[parse]
+pdf = "poppler"
+
+[parse.readers]
+poppler = ["pdftotext", "-layout", "{input}", "-"]
+```
+
+- A custom reader's standard output is the text of the whole file. A form feed (`\f`) separates
+  the pages, so results cite page numbers. Output with no form feed is indexed without page
+  numbers.
+- One trailing form feed is ignored. An empty page keeps its number, and the page count need not
+  match the PDF's.
+- A custom reader runs under the same confirmation, `timeout_seconds` limit and failure reporting
+  as `[parse.commands]`. A PDF with no text from it goes to `ocr`, as before.
+- Changing `pdf`, or the command of the reader in use, reads the PDFs again on the next `sync`.
+  Going back to a reader used before takes its text from the cache.
+- `config` prints the reader in use as `# pdf reader: NAME`. An `[eval.matrix]` can vary `parse.pdf`,
+  `parse.ocr` and `parse.timeout_seconds`; combinations that differ only in later stages share the
+  parsed text, and the matrix table labels each combination with its reader.
+
 ## Postgres
 
 A collection can keep its index in Postgres, so a team searches the same collection. Only the store changes; the folder and the commands stay the same:
@@ -250,6 +280,7 @@ respect_gitignore = false     # true also leaves out the files that .gitignore l
 [parse]                       # commands for other formats and scans; see Other formats and scanned PDFs above
 # timeout_seconds = 120        # limit of each command run, in seconds (1 or more)
 # ocr = ["ocr-page", "{input}", "{page}"]  # your own script, see the reference
+# pdf = "pdf-extract"          # pdf-extract, lopdf, or a name in [parse.readers]; see PDF readers
 # [parse.commands]             # extension = [program, arguments...]; {input} is the file
 
 [chunk]

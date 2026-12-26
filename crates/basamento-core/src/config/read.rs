@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::registry;
 use crate::rerank::RERANKERS;
 
+use super::readers;
 use super::remote as remote_source;
 use super::store::store;
 
@@ -175,6 +176,9 @@ pub(super) fn check_keys(
     Ok(())
 }
 
+/// The keys of `[parse]` a matrix may vary.
+const MATRIX_PARSE: &[&str] = &["pdf", "ocr", "timeout_seconds"];
+
 /// `[eval]`: only `matrix`. Each key is `section.key` of `[chunk]`, `[embed]` or `[retrieve]`
 /// and holds a non-empty array of values; the values themselves are checked per combination.
 fn eval(path: &Path, table: &Table) -> Result<Eval> {
@@ -188,11 +192,12 @@ fn eval(path: &Path, table: &Table) -> Result<Eval> {
     let mut matrix = BTreeMap::new();
     for (key, value) in axes {
         let named = key.split_once('.').filter(|(section, name)| {
-            matches!(*section, "chunk" | "embed" | "retrieve") && !name.is_empty()
+            (matches!(*section, "chunk" | "embed" | "retrieve") && !name.is_empty())
+                || (*section == "parse" && MATRIX_PARSE.contains(name))
         });
         if named.is_none() {
             return Err(fail(path, format!(
-                "[eval.matrix] key \"{key}\" must name a setting of [chunk], [embed] or [retrieve], such as \"chunk.strategy\""
+                "[eval.matrix] key \"{key}\" must name a setting of [chunk], [embed], [retrieve] or [parse] (pdf, ocr, timeout_seconds), such as \"chunk.strategy\""
             )));
         }
         let Value::Array(values) = value else {
@@ -219,7 +224,7 @@ fn parse_section(path: &Path, table: &Table) -> Result<Parse> {
         path,
         "[parse]",
         table,
-        &["commands", "ocr", "timeout_seconds"],
+        &["commands", "ocr", "timeout_seconds", "pdf", "readers"],
     )?;
     let mut commands = BTreeMap::new();
     match table.get("commands") {
@@ -248,8 +253,25 @@ fn parse_section(path: &Path, table: &Table) -> Result<Parse> {
     }
     let ocr = match table.get("ocr") {
         None => Vec::new(),
+        Some(Value::Array(items)) if items.is_empty() => Vec::new(),
         Some(value) => argv(path, "[parse] ocr", value)?,
     };
+    let pdf = match table.get("pdf") {
+        None => None,
+        // The default is the same as no `pdf`, so it is not kept: the settings compare equal.
+        Some(Value::String(name)) if name == readers::DEFAULT => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(_) => {
+            return Err(wrong(
+                path,
+                "parse",
+                "pdf",
+                "the name of a PDF reader, such as \"lopdf\"",
+            ))
+        }
+    };
+    let readers = readers::parse_readers(path, table)?;
+    readers::check_pdf(path, pdf.as_deref(), &readers)?;
     let timeout_seconds = match count(path, "parse", table, "timeout_seconds")? {
         None => DEFAULT_TIMEOUT_SECONDS,
         Some(0) => {
@@ -266,11 +288,13 @@ fn parse_section(path: &Path, table: &Table) -> Result<Parse> {
         commands,
         ocr,
         timeout_seconds,
+        pdf,
+        readers,
     })
 }
 
 /// A command as a non-empty list of non-empty strings: the program, then its arguments.
-fn argv(path: &Path, what: &str, value: &Value) -> Result<Vec<String>> {
+pub(super) fn argv(path: &Path, what: &str, value: &Value) -> Result<Vec<String>> {
     let Value::Array(items) = value else {
         return Err(fail(
             path,

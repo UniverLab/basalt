@@ -28,14 +28,32 @@ pub enum PdfText {
     Encrypted,
 }
 
+/// Which readers give the text of a PDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// `pdf-extract`, with the `lopdf` text as the fallback.
+    Both,
+    /// `lopdf` alone: the `pdf-extract` reader is not run.
+    LopdfOnly,
+}
+
 /// Reads the text of every page of a PDF held in memory. The error is the reason the file
 /// cannot be read. The drawing instructions are dropped before either reader runs.
 pub fn pages_of(bytes: &[u8]) -> Result<PdfText, String> {
     pages_with(bytes, true)
 }
 
+/// [`pages_of`] with `lopdf` alone, as the `lopdf` reader setting asks for.
+pub fn pages_of_lopdf(bytes: &[u8]) -> Result<PdfText, String> {
+    read_pages(bytes, true, Reader::LopdfOnly)
+}
+
 /// [`pages_of`], with the content filter on or off. Off is the reference the tests compare to.
 fn pages_with(bytes: &[u8], filter: bool) -> Result<PdfText, String> {
+    read_pages(bytes, filter, Reader::Both)
+}
+
+fn read_pages(bytes: &[u8], filter: bool, reader: Reader) -> Result<PdfText, String> {
     let doc = match lopdf::Document::load_mem(bytes) {
         Ok(doc) => doc,
         Err(lopdf::Error::Decryption(_) | lopdf::Error::Unimplemented(_)) => {
@@ -59,11 +77,14 @@ fn pages_with(bytes: &[u8], filter: bool) -> Result<PdfText, String> {
         .collect();
     // Every page is given, blank ones too: OCR needs to know which pages to read.
     let expected = lopdf_pages.len();
-    let pages = extract::choose_pages(
-        &read_bytes,
-        expected,
-        extract::positioned_pages,
-        lopdf_pages,
-    );
+    let pages = match reader {
+        Reader::Both => extract::choose_pages(
+            &read_bytes,
+            expected,
+            extract::positioned_pages,
+            lopdf_pages,
+        ),
+        Reader::LopdfOnly => lopdf_pages,
+    };
     Ok(PdfText::Pages(pages))
 }

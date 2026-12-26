@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use toml::Value;
 
+use crate::commands_consent;
 use crate::config::{self, chunking_text, Config, Embed, Retrieve, CONFIG_FILE};
 use crate::consent::{self, Estimate};
 use crate::contract::{Mode, Store};
@@ -149,11 +150,7 @@ pub fn plan(
     let store = pipeline::open_collection_store(root, env)?;
     let files = store.files()?;
     let bytes: i64 = files.iter().map(|file| file.size).sum();
-    let mut hashing = grid
-        .valid
-        .iter()
-        .map(|combo| grid::label(&combo.settings))
-        .collect::<Vec<_>>();
+    let mut hashing = grid.valid.iter().map(grid::combo_label).collect::<Vec<_>>();
     hashing.push(qa.to_owned());
     hashing.extend(
         files
@@ -190,6 +187,8 @@ pub fn run(
     k: usize,
     mut deps: Deps<'_>,
 ) -> Result<Outcome> {
+    let parses: Vec<&config::Parse> = plan.grid.valid.iter().map(|c| &c.config.parse).collect();
+    commands_consent::confirm_all(root, &parses, deps.assume_yes, deps.approve)?;
     confirm_remote(
         root,
         env,
@@ -203,7 +202,7 @@ pub fn run(
     fs::create_dir_all(&folder).map_err(|source| io(&folder, source))?;
     let mut records = record::load(&folder);
     for (index, combo) in plan.grid.valid.iter().enumerate() {
-        let label = grid::label(&combo.settings);
+        let label = grid::combo_label(combo);
         if records.iter().any(|done| done.settings == label) {
             continue;
         }
@@ -283,7 +282,7 @@ fn build_and_score(
     let index_bytes = dir_bytes(state);
     fs::remove_dir_all(state).map_err(|source| io(state, source))?;
     Ok(record::Record {
-        settings: grid::label(&combo.settings),
+        settings: grid::combo_label(combo),
         recall: row.recall,
         mrr: row.mrr,
         ndcg: row.ndcg,
@@ -346,7 +345,7 @@ fn outcome(plan: &Plan, k: usize, records: &[record::Record]) -> Outcome {
         .valid
         .iter()
         .filter_map(|combo| {
-            let label = grid::label(&combo.settings);
+            let label = grid::combo_label(combo);
             let done = records.iter().find(|done| done.settings == label)?;
             Some(row_of(&combo.settings, label, done))
         })

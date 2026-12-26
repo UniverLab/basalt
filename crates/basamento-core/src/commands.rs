@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::config::Parse;
+use crate::config::{readers, Parse};
 use crate::isolate::{run_limited, Stop};
 
 /// Most output a command may write to standard output: 32 MiB.
@@ -19,6 +19,17 @@ pub const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Reason for a file whose commands are not confirmed yet.
 pub const PENDING: &str = "pending: commands not confirmed";
+
+/// The reader of PDF files as the parser uses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PdfReader {
+    /// `pdf-extract`, with `lopdf` as the fallback. The default.
+    Default,
+    /// `lopdf` alone.
+    Lopdf,
+    /// A name in `[parse.readers]` and its command: the text comes from the command's output.
+    Custom(String, Vec<String>),
+}
 
 /// The commands of a collection as the parser uses them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +40,8 @@ pub struct Commands {
     pub ocr: Vec<String>,
     /// Limit of each run.
     pub timeout: Duration,
+    /// Reader of PDF files.
+    pub pdf: PdfReader,
     /// Whether the person has confirmed these commands. Nothing runs until it is true.
     pub allowed: bool,
 }
@@ -39,6 +52,7 @@ impl Default for Commands {
             map: BTreeMap::new(),
             ocr: Vec::new(),
             timeout: Duration::from_secs(crate::config::DEFAULT_TIMEOUT_SECONDS),
+            pdf: PdfReader::Default,
             allowed: false,
         }
     }
@@ -52,14 +66,23 @@ impl Commands {
             map: parse.commands.clone(),
             ocr: parse.ocr.clone(),
             timeout: Duration::from_secs(parse.timeout_seconds),
+            pdf: reader_of(parse),
             allowed,
         }
     }
 
-    /// Whether any command is configured at all.
+    /// Whether any command is configured at all, a custom PDF reader included.
     #[must_use]
     pub fn is_configured(&self) -> bool {
-        !self.map.is_empty() || !self.ocr.is_empty()
+        !self.map.is_empty() || !self.ocr.is_empty() || self.custom_reader().is_some()
+    }
+
+    /// The name and command of the custom PDF reader, if one is chosen.
+    fn custom_reader(&self) -> Option<(&str, &[String])> {
+        match &self.pdf {
+            PdfReader::Custom(name, argv) => Some((name.as_str(), argv.as_slice())),
+            _ => None,
+        }
     }
 
     /// The command for the extension of `rel`, if one is configured.
@@ -84,9 +107,9 @@ impl Commands {
         }
     }
 
-    /// Runs one command on `input`, with `{page}` set when `page` is given. The error is the
-    /// reason the file is left out.
-    pub fn run(
+    /// Runs one command on `input`, with `{page}` set when `page` is given, and returns its
+    /// standard output as it is. The error is the reason the file is left out.
+    pub fn run_raw(
         &self,
         argv: &[String],
         input: &Path,
@@ -115,7 +138,17 @@ impl Commands {
                 .map_or("by a signal".to_owned(), |code| format!("exit {code}"));
             return Err(format!("failed: {code}"));
         }
-        let text = String::from_utf8(finished.stdout).map_err(|_| "not UTF-8".to_owned())?;
+        String::from_utf8(finished.stdout).map_err(|_| "not UTF-8".to_owned())
+    }
+
+    /// Like [`Commands::run_raw`], with the text trimmed; no text is the reason `empty`.
+    pub fn run(
+        &self,
+        argv: &[String],
+        input: &Path,
+        page: Option<usize>,
+    ) -> Result<String, String> {
+        let text = self.run_raw(argv, input, page)?;
         let text = text.trim();
         if text.is_empty() {
             return Err("empty".to_owned());
@@ -130,16 +163,40 @@ impl Commands {
     }
 
     /// The settings the parse cache key holds for `rel`: the argument list of the command
-    /// that reads it. Empty when no command reads it.
+    /// that reads it; for a PDF, the OCR command and the reader. Empty when none is set, so the
+    /// default settings keep the keys they had before readers could be chosen.
     #[must_use]
     pub fn settings_for(&self, rel: &str, is_pdf: bool) -> String {
         if let Some(argv) = self.argv_for(rel) {
-            return crate::index::sha256_hex(argv.join("\u{0}").as_bytes());
+            return sha(&argv.join("\u{0}"));
         }
-        if is_pdf && !self.ocr.is_empty() {
-            return crate::index::sha256_hex(self.ocr.join("\u{0}").as_bytes());
+        if !is_pdf {
+            return String::new();
         }
-        String::new()
+        let ocr = if self.ocr.is_empty() {
+            String::new()
+        } else {
+            sha(&self.ocr.join("\u{0}"))
+        };
+        match (ocr.is_empty(), self.reader_part().is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => ocr,
+            (true, false) => self.reader_part(),
+            (false, false) => sha(&format!("{ocr}\u{0}{}", self.reader_part())),
+        }
+    }
+
+    /// The part of the cache key that names the PDF reader: empty for the default. It starts
+    /// with a NUL, which no OCR command's joined arguments can start with (the program is never
+    /// empty), so a reader never shares a key with an OCR command.
+    fn reader_part(&self) -> String {
+        match &self.pdf {
+            PdfReader::Default => String::new(),
+            PdfReader::Lopdf => sha(&format!("\u{0}{}", readers::LOPDF)),
+            PdfReader::Custom(name, argv) => {
+                sha(&format!("\u{0}{name}\u{0}{}", argv.join("\u{0}")))
+            }
+        }
     }
 
     /// What `sync` keeps in the index to know which commands the files were read with: the
@@ -150,7 +207,7 @@ impl Commands {
         if !self.is_configured() {
             return String::new();
         }
-        let fingerprint = fingerprint_of(&self.map, &self.ocr);
+        let fingerprint = fingerprint_of(&self.map, &self.ocr, self.custom_reader());
         if self.allowed {
             fingerprint
         } else {
@@ -159,15 +216,43 @@ impl Commands {
     }
 }
 
-/// Fingerprint of `[parse]`'s commands and OCR command: the SHA-256 of their canonical JSON.
-#[must_use]
-pub fn fingerprint(parse: &Parse) -> String {
-    fingerprint_of(&parse.commands, &parse.ocr)
+/// The reader of PDF files that `parse` chooses.
+fn reader_of(parse: &Parse) -> PdfReader {
+    match parse.pdf.as_deref() {
+        None | Some(readers::DEFAULT) => PdfReader::Default,
+        Some(readers::LOPDF) => PdfReader::Lopdf,
+        Some(_) => match parse.custom_reader() {
+            Some((name, argv)) => PdfReader::Custom(name.to_owned(), argv.to_vec()),
+            None => PdfReader::Default,
+        },
+    }
 }
 
-fn fingerprint_of(commands: &BTreeMap<String, Vec<String>>, ocr: &[String]) -> String {
-    let json = serde_json::json!({ "commands": commands, "ocr": ocr });
-    crate::index::sha256_hex(json.to_string().as_bytes())
+/// Fingerprint of `[parse]`'s commands and OCR command: the SHA-256 of their canonical JSON.
+/// A custom PDF reader adds its own key; without one the JSON is what it was before readers.
+#[must_use]
+pub fn fingerprint(parse: &Parse) -> String {
+    fingerprint_of(&parse.commands, &parse.ocr, parse.custom_reader())
+}
+
+fn fingerprint_of(
+    commands: &BTreeMap<String, Vec<String>>,
+    ocr: &[String],
+    reader: Option<(&str, &[String])>,
+) -> String {
+    let mut json = serde_json::json!({ "commands": commands, "ocr": ocr });
+    if let (Some((name, argv)), Some(map)) = (reader, json.as_object_mut()) {
+        map.insert(
+            "pdf".to_owned(),
+            serde_json::json!({ "name": name, "command": argv }),
+        );
+    }
+    sha(&json.to_string())
+}
+
+/// The SHA-256 of `text`, in hex.
+fn sha(text: &str) -> String {
+    crate::index::sha256_hex(text.as_bytes())
 }
 
 /// Replaces `{input}` and `{page}` in one argument.
@@ -240,5 +325,70 @@ mod tests {
         commands.allowed = true;
         assert_eq!(commands.state_text(), pending.trim_end_matches("+pending"));
         assert_eq!(Commands::default().state_text(), "");
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    /// The cache key and the fingerprint of the default reader, as they were before readers
+    /// could be chosen: an existing collection keeps its cached text and its confirmation.
+    #[test]
+    fn the_default_reader_keeps_the_keys_it_had() {
+        let mut commands = Commands::default();
+        assert_eq!(commands.settings_for("a.pdf", true), "");
+        commands.ocr = vec!["ocr-page".to_owned(), "{input}".to_owned()];
+        let before = sha(&commands.ocr.join("\u{0}"));
+        assert_eq!(commands.settings_for("a.pdf", true), before);
+        assert_eq!(commands.settings_for("a.txt", false), "");
+
+        let parse = Parse {
+            ocr: commands.ocr.clone(),
+            ..Parse::default()
+        };
+        let json = serde_json::json!({ "commands": BTreeMap::<String, Vec<String>>::new(), "ocr": parse.ocr });
+        assert_eq!(fingerprint(&parse), sha(&json.to_string()));
+        let named = Parse {
+            pdf: Some("pdf-extract".to_owned()),
+            ..parse.clone()
+        };
+        assert_eq!(fingerprint(&named), fingerprint(&parse));
+        assert_eq!(reader_of(&named), PdfReader::Default);
+    }
+
+    #[test]
+    fn lopdf_and_a_custom_reader_each_change_the_key() {
+        let parse = Parse {
+            pdf: Some("lopdf".to_owned()),
+            ..Parse::default()
+        };
+        let lopdf = Commands::from_parse(&parse, true);
+        assert_eq!(lopdf.pdf, PdfReader::Lopdf);
+        assert_ne!(lopdf.settings_for("a.pdf", true), "");
+        assert_eq!(lopdf.settings_for("a.txt", false), "");
+        // An OCR command named `lopdf` must not share the reader's cache key.
+        let ocr_named = Parse {
+            ocr: vec!["lopdf".to_owned()],
+            ..Parse::default()
+        };
+        assert_ne!(
+            Commands::from_parse(&ocr_named, true).settings_for("a.pdf", true),
+            lopdf.settings_for("a.pdf", true)
+        );
+
+        let readers = BTreeMap::from([("poppler".to_owned(), vec!["tool".to_owned()])]);
+        let custom = Parse {
+            pdf: Some("poppler".to_owned()),
+            readers,
+            ..Parse::default()
+        };
+        let reader = Commands::from_parse(&custom, true);
+        assert!(reader.is_configured());
+        assert_ne!(
+            reader.settings_for("a.pdf", true),
+            lopdf.settings_for("a.pdf", true)
+        );
+        assert_ne!(fingerprint(&custom), fingerprint(&Parse::default()));
     }
 }

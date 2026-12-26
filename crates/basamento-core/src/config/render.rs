@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::Config;
+use super::{readers, Config};
 use crate::error::{Error, Result};
 
 /// The resolved settings as a `basamento.toml` text, one section per stage.
@@ -14,8 +14,16 @@ pub fn text(config: &Config) -> Result<String> {
 
 /// The resolved settings as one JSON object, with the same sections as the TOML text.
 pub fn json(config: &Config) -> Result<Value> {
-    serde_json::to_value(config)
-        .map_err(|err| Error::Internal(format!("settings cannot be printed: {err}")))
+    let mut value = serde_json::to_value(config)
+        .map_err(|err| Error::Internal(format!("settings cannot be printed: {err}")))?;
+    // The reader in use is written even when the file leaves `pdf` out.
+    if let Some(parse) = value.get_mut("parse").and_then(Value::as_object_mut) {
+        let reader = readers::resolved_name(&config.parse);
+        parse
+            .entry("pdf")
+            .or_insert_with(|| Value::String(reader.to_owned()));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]

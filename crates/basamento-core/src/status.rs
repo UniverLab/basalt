@@ -292,7 +292,7 @@ fn check_store(root: &Path, env: Option<&str>, config: &Config, report: &mut Rep
 /// Commands in `basamento.toml` that the person has not confirmed: their files stay out of the
 /// index until a `sync` asks about them. A warning, since search works on what is indexed.
 fn check_commands(root: &Path, config: &Config, report: &mut Report) {
-    let has_commands = !config.parse.commands.is_empty() || !config.parse.ocr.is_empty();
+    let has_commands = config.parse.runs_commands();
     if has_commands && !commands_consent::is_confirmed(root, &config.parse) {
         report.problems.push(problem(
             Verdict::Ready,
