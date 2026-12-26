@@ -77,9 +77,9 @@ jobs:
       - name: Check each crate's version on crates.io
         run: |
           version=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/' | tr -d '\r' | xargs)
-          for crate in basalt-rag-core basalt-rag; do
+          for crate in basamento-core basamento; do
             code=$(curl -s -o /dev/null -w '%{http_code}' --retry 3 \
-              -A 'basalt-release-check' "https://crates.io/api/v1/crates/${crate}/${version}")
+              -A 'basamento-release-check' "https://crates.io/api/v1/crates/${crate}/${version}")
             case "$code" in
               404) echo "${crate} ${version} is not on crates.io" ;;
               200) echo "::error::${crate} ${version} is already on crates.io. Bump the version before releasing."; exit 1 ;;
@@ -93,14 +93,14 @@ jobs:
     uses: UniverLab/workflows/.github/workflows/rust-release-manual.yml@cec0e439a56921b52b73176ad10bdc83e2a46a70
     secrets: inherit
     with:
-      binary-name: basalt-rag
+      binary-name: basamento
       dry-run: ${{ inputs.dry-run }}
       targets: '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm"},{"target":"aarch64-apple-darwin","runner":"macos-latest"},{"target":"x86_64-pc-windows-msvc","runner":"windows-latest"}]'
       verify-linux: scripts/verify-release.sh
       verify-macos: scripts/verify-release.sh
       verify-windows: scripts/verify-release.ps1
       verify-linux-image: debian:12
-      crates: "basalt-rag-core basalt-rag"
+      crates: "basamento-core basamento"
       release-files: "scripts/install.sh scripts/install.ps1"
 
   # Provenance for the binaries, on a real release only. Dry runs attest nothing.

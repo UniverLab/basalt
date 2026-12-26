@@ -56,5 +56,5 @@ skills-lock.json
 !.continue/rules/
 !.cursor/rules/
 
-# Basalt indexes made while developing
-.basalt/
+# Basamento indexes made while developing
+.basamento/

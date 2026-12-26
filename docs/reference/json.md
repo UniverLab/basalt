@@ -44,4 +44,4 @@ One document, printed instead of the text. Nothing is written and no model is ca
 
 ## Settings (`config --json`)
 
-One object with one key per section of `basalt.toml`: `source`, `parse`, `chunk`, `embed`, `store`, `retrieve` and `eval`. Each holds the resolved settings with every default filled in, so reading it back gives the same settings. The names inside a section are the keys of [Configuration](config.md), with two differences: `source.type` is written as `type`, and `source.watch` is left out when it is true. `source.remote` appears only for a remote source. `parse.commands` and `parse.ocr` are left out when they are not set.
+One object with one key per section of `basamento.toml`: `source`, `parse`, `chunk`, `embed`, `store`, `retrieve` and `eval`. Each holds the resolved settings with every default filled in, so reading it back gives the same settings. The names inside a section are the keys of [Configuration](config.md), with two differences: `source.type` is written as `type`, and `source.watch` is left out when it is true. `source.remote` appears only for a remote source. `parse.commands` and `parse.ocr` are left out when they are not set.

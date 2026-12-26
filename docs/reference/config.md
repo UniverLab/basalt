@@ -1,8 +1,8 @@
 # Configuration
 
-Every key of `basalt.toml` with its default, and the settings that go with them. A secret is never written in the file: a key that holds one names the variable that holds it.
+Every key of `basamento.toml` with its default, and the settings that go with them. A secret is never written in the file: a key that holds one names the variable that holds it.
 
-`basalt-rag init` writes every key with its default in a comment, so an empty `basalt.toml` works: a missing section or key takes its default. The keys, by section:
+`basamento init` writes every key with its default in a comment, so an empty `basamento.toml` works: a missing section or key takes its default. The keys, by section:
 
 ## Keys and defaults
 
@@ -67,7 +67,7 @@ Every key of `basalt.toml` with its default, and the settings that go with them.
 | `url` | `"http://localhost:6333"` | `qdrant` only: the server; `http` only for this machine |
 | `api_key_env` | none | `qdrant` only: the name of the variable that holds the API key |
 | `url_env` | none | `pgvector` only: the name of the variable that holds the address |
-| `schema` | `"basalt"` | `pgvector` only: the schema of the tables |
+| `schema` | `"basamento"` | `pgvector` only: the schema of the tables |
 | `collection` | the collection's key | `pgvector`: the key of this collection; `qdrant`: the Qdrant collection |
 | `index` | `"exact"` | `pgvector` only: `exact` or `hnsw` |
 
@@ -89,8 +89,8 @@ Every key of `basalt.toml` with its default, and the settings that go with them.
 
 ## Other formats and scanned PDFs
 
-Basalt reads Markdown, plain text and PDF itself. For other files, and for scanned PDFs, a
-collection can name a program that makes the text: it goes in `basalt.toml`, and Basalt ships
+Basamento reads Markdown, plain text and PDF itself. For other files, and for scanned PDFs, a
+collection can name a program that makes the text: it goes in `basamento.toml`, and Basamento ships
 none of them.
 
 ```toml
@@ -108,10 +108,10 @@ docx = ["pandoc", "{input}", "-t", "markdown"]
   it runs once for a PDF whose pages are all blank.
 - A command that fails, times out or is not installed leaves its file out; `sync` says which
   file and why, and the rest of the sync goes on.
-- The commands only run after you confirm them. `basalt-rag sync` shows them and asks once, and
+- The commands only run after you confirm them. `basamento sync` shows them and asks once, and
   asks again when they change; `sync --yes` confirms without asking. Without a terminal, sync
   stops before running anything. `query`, `mcp` and watchers leave unconfirmed files pending.
-  The confirmation is kept in `~/.basalt/consent.toml`, outside the collection.
+  The confirmation is kept in `~/.basamento/consent.toml`, outside the collection.
 - Each output is cached, so a command runs once per file and command.
 
 `{input}` is the PDF itself, and Tesseract cannot read a PDF, so an `ocr` command for scanned
@@ -176,19 +176,19 @@ A collection can keep its index in Postgres, so a team searches the same collect
 ```toml
 [store]
 type = "pgvector"
-url_env = "BASALT_PG_URL"   # the name of the variable that holds the connection address
-schema = "basalt"           # optional: letters, digits and _ only
+url_env = "BASAMENTO_PG_URL"   # the name of the variable that holds the connection address
+schema = "basamento"           # optional: letters, digits and _ only
 index = "exact"             # optional: exact (default) or hnsw
 ```
 
-- The address is never written in `basalt.toml`. Set the variable, for example `export BASALT_PG_URL=postgres://user:password@host:5432/db`. A missing variable is an error that names it.
+- The address is never written in `basamento.toml`. Set the variable, for example `export BASAMENTO_PG_URL=postgres://user:password@host:5432/db`. A missing variable is an error that names it.
 - Several collections can share one database and schema without mixing: each is keyed by `collection`. Without it, the key is the name the folder is registered under (see [Collections](commands.md#collections)), or the folder's name when it is not registered. With `--env prod` the default key gets `@prod` added (`notes@prod`), so two environments of one folder do not share rows. Set `collection` yourself to pick a key; it is used as written, whatever environment is chosen.
 - The first `sync` creates the schema and tables. It needs the `vector` extension and, for search by words, the `unaccent` extension. If the account may not create them, `sync` prints the exact SQL an administrator has to run, and stops.
 - Connections use TLS unless the host is this machine (`localhost`, an address in 127.0.0.0/8 or `::1`, or a socket). A remote host always uses TLS and checks the server certificate; `sslmode` in the address cannot turn that off.
 - Search by meaning uses the same distance as the SQLite index (`exact`). Search by words uses Postgres full-text search with the `simple` configuration and accents removed, so the results are not guaranteed to match SQLite's exactly.
 - `index = "hnsw"` builds an approximate cosine index for search by meaning. The default `exact` scans every passage, and uses the same distance as SQLite.
 - One sync at a time writes a collection. A second sync of the same collection stops with a busy error.
-- A folder keeps a random id in `.basalt/collection.id`, and the store keeps the same id. A different folder that uses the same collection key is refused: give it its own `collection`.
+- A folder keeps a random id in `.basamento/collection.id`, and the store keeps the same id. A different folder that uses the same collection key is refused: give it its own `collection`.
 - `status` shows the connection, the version of the `vector` extension and the size of this collection's rows in the tables, without indexes. Other collections of the same schema are not counted.
 - `status` runs the same checks on the Postgres store as on the SQLite index, and before the first sync it says there is no index yet. The time of the last sync is not tracked for Postgres yet, so `status` shows `never`.
 
@@ -201,10 +201,10 @@ A collection can keep its index in a Qdrant server. Only the store changes; the 
 type = "qdrant"
 url = "https://qdrant.example.com:6333"   # http is accepted only for this machine
 collection = "notes"                      # the Qdrant collection that holds the points
-api_key_env = "BASALT_QDRANT_KEY"         # optional: the variable that holds the API key
+api_key_env = "BASAMENTO_QDRANT_KEY"         # optional: the variable that holds the API key
 ```
 
-- The key is never written in `basalt.toml`. Set the variable, for example `export BASALT_QDRANT_KEY=...`. A missing variable is an error that names it, and no key appears in output, errors or `--json`.
+- The key is never written in `basamento.toml`. Set the variable, for example `export BASAMENTO_QDRANT_KEY=...`. A missing variable is an error that names it, and no key appears in output, errors or `--json`.
 - `http` is accepted only for `localhost`, an address in 127.0.0.0/8 or `::1`. An address with a user name or password is refused: the key goes in `api_key_env`.
 - The first `sync` creates the Qdrant collection with a dense vector (the size of the embedding model, cosine distance) and a sparse vector for words. A collection that exists with another size or distance is refused and left unchanged.
 - Several folders can share one Qdrant collection: each folder's points carry its own key (the folder's name, with `@env` when one is set), as with Postgres. The `collection` above is the Qdrant collection, not that key.
@@ -233,13 +233,13 @@ session_token_env = "R2_SESSION_TOKEN"   # optional: the variable that holds a s
 - `type = "gdrive"` takes `folder`; its access token is read from `GDRIVE_ACCESS_TOKEN` (or `access_token_env`).
 - S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` when no `*_env` name is given.
 
-`basalt.toml` never holds a secret: it names the variable, and a missing variable stops the command with an error that names it. Basalt only reads from the source: nothing is written, moved or deleted there. Files over 64 MiB, Google-native files (Docs, Sheets and Slides, which have no bytes to read: export them first) and the types a folder skips are left out and listed as skipped. `sync` reads an object again only when its size or its change mark (ETag, MD5 or modification time) differs from the last sync, and removes the ones that are gone. A listing that comes back empty while the index holds files stops the `sync` with an error, and removes nothing. When the bucket or folder really is empty, `sync --allow-empty` accepts that listing and removes the files the index holds. A listing that fails or stops early (a later page that does not arrive) also removes nothing: the `sync` fails. An interrupted `sync` keeps each object it had already committed, so the next `sync` does not download those again. The exclusion rules are the folder's: a `.ragignore` object at the root (gitignore syntax), the `node_modules` and `target` folders, and with `respect_gitignore = true` the `.gitignore` objects. Watching a bucket for changes is not supported: `watch = true` is an error for a remote source.
+`basamento.toml` never holds a secret: it names the variable, and a missing variable stops the command with an error that names it. Basamento only reads from the source: nothing is written, moved or deleted there. Files over 64 MiB, Google-native files (Docs, Sheets and Slides, which have no bytes to read: export them first) and the types a folder skips are left out and listed as skipped. `sync` reads an object again only when its size or its change mark (ETag, MD5 or modification time) differs from the last sync, and removes the ones that are gone. A listing that comes back empty while the index holds files stops the `sync` with an error, and removes nothing. When the bucket or folder really is empty, `sync --allow-empty` accepts that listing and removes the files the index holds. A listing that fails or stops early (a later page that does not arrive) also removes nothing: the `sync` fails. An interrupted `sync` keeps each object it had already committed, so the next `sync` does not download those again. The exclusion rules are the folder's: a `.ragignore` object at the root (gitignore syntax), the `node_modules` and `target` folders, and with `respect_gitignore = true` the `.gitignore` objects. Watching a bucket for changes is not supported: `watch = true` is an error for a remote source.
 
 A `query --json` result from a remote collection carries `uri`, the object's address (`s3://bucket/key`, `azblob://account/container/path` or `gdrive://folder/path`), with no credentials. `file` is still the relative path. A local result has no `uri`.
 
 ## Settings
 
-`basalt.toml` has one section per stage. A missing section or key takes its default, so an empty file works. `init` writes every key with its default in a comment.
+`basamento.toml` has one section per stage. A missing section or key takes its default, so an empty file works. `init` writes every key with its default in a comment.
 
 ```toml
 [source]
@@ -272,12 +272,12 @@ model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vec
 
 [store]
 type = "sqlite"               # sqlite (this folder's index), pgvector (Postgres, see Postgres above) or qdrant (see Qdrant above)
-# url_env = "BASALT_PG_URL"   # pgvector only: the variable that holds the connection address
-# schema = "basalt"           # pgvector only: letters, digits and _
+# url_env = "BASAMENTO_PG_URL"   # pgvector only: the variable that holds the connection address
+# schema = "basamento"           # pgvector only: letters, digits and _
 # collection = "notes"        # pgvector: the key of this collection in the shared tables; qdrant: the Qdrant collection
 # index = "exact"             # pgvector only: exact or hnsw
 # url = "https://qdrant.example.com:6333"  # qdrant only: the server; http only for this machine
-# api_key_env = "BASALT_QDRANT_KEY"        # qdrant only: the variable that holds the API key
+# api_key_env = "BASAMENTO_QDRANT_KEY"        # qdrant only: the variable that holds the API key
 
 [retrieve]
 mode = "hybrid"               # words, meaning or hybrid (`query --mode` still sets it per search)
@@ -293,7 +293,7 @@ rerank_candidates = 50        # how many results of the chosen mode the second p
 
 `provider = "openai"` and `provider = "ollama"` send the text of the passages, and the question of each search, to the address `base_url` names. With `ollama` on this machine (`localhost`, an address in 127.0.0.0/8 or `::1`) nothing leaves the machine and nothing is asked. A Unix socket address is not supported yet and is refused. For any other address `sync` first says which host will receive the text and how many tokens it is, and asks `Send ... ? [y/N]`. The tokens of these services are estimated as characters divided by four, and the notice says so. The cost is tokens over a million times `price_per_million_tokens`, in US dollars, shown with four decimals and labelled estimated; without that price the notice says `cost unknown: set price_per_million_tokens`. `sync --yes` confirms without asking; without a terminal and without `--yes` nothing is sent and the command fails saying so.
 
-The answer is recorded in `.basalt/consent.json` as the host and the model. A later `sync` to the same host and model prints one line and goes on; a new host or a changed model asks again. `query`, `eval` and `mcp` send only the question, and refuse a remote service that no `sync` has confirmed for this collection's host and model: they say `run sync first`. The address `http` is accepted only for this machine; anything else needs `https`. The API key is never written in `basalt.toml` or the index, and a missing variable is an error that names it.
+The answer is recorded in `.basamento/consent.json` as the host and the model. A later `sync` to the same host and model prints one line and goes on; a new host or a changed model asks again. `query`, `eval` and `mcp` send only the question, and refuse a remote service that no `sync` has confirmed for this collection's host and model: they say `run sync first`. The address `http` is accepted only for this machine; anything else needs `https`. The API key is never written in `basamento.toml` or the index, and a missing variable is an error that names it.
 
 Passages go in batches of 64 texts. `watch` does not send to a remote service: it keeps only local collections up to date. A rate limit (429), a timeout (408), a server failure (5xx) or a dropped connection is retried after 1, 2, 4, 8 and 16 seconds, or the server's `Retry-After` when that is longer, up to 60 seconds; after five retries `sync` stops and the passages already embedded stay in the cache, so the next `sync` carries on. Other errors are not retried. An answer of another vector size than the index is refused before anything is written. Without `dimensions` the size is taken from the first answer and recorded in the index; changing the size makes the next `sync` embed every passage again. The `e5` prefixes are used only with the local model.
 
@@ -301,12 +301,12 @@ Passages go in batches of 64 texts. `watch` does not send to a remote service: i
 
 `rerank = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"` adds a second pass: a cross-encoder reads the question with each of the best `rerank_candidates` results and orders them by its score, with the previous place kept. It reads the passage each result matched: with `[chunk] parent = true` that is the small passage, not the whole parent, and a text longer than the model takes is cut at its end. The model is about 471 MB and runs on this machine; `sync` or `query` says its size and downloads it on first use (`sync` fetches it before it indexes), and the MCP server never downloads it: without the file it answers without the second pass and says so in `notice`. `query --no-rerank` leaves the second pass out for one search. Each result then shows `rerank_score` and `previous_rank` in the JSON. It is off by default.
 
-An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. A missing variable is an error that names it, before any text is sent.
+An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basamento.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. A missing variable is an error that names it, before any text is sent.
 
-`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. With `provider = "onnx"`, `embed.model` must name `intfloat/multilingual-e5-small`, the only local model this version supports; any other name stops `sync` with a `config` error. With `openai` or `ollama` the name is passed to the service as it is written. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
+`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. With `provider = "onnx"`, `embed.model` must name `intfloat/multilingual-e5-small`, the only local model this version supports; any other name stops `sync` with a `config` error. With `openai` or `ollama` the name is passed to the service as it is written. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basamento.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
 
-`basalt-rag config` prints the settings the collection resolves to, as TOML text; `basalt-rag config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
+`basamento config` prints the settings the collection resolves to, as TOML text; `basamento config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
 
-An environment replaces the `[source]` or `[store]` section (or both) of the file when you pass `--env NAME` to `sync`, `query`, `status`, `eval`, `config`, `mcp` or `watch`. Write it as `[env.NAME.source]` or `[env.NAME.store]`, with `type` set, because the whole section is replaced and nothing is merged. Each environment keeps its own index in `.basalt/env/NAME/`, so syncing one never changes another. An unknown name stops `sync`, `query`, `eval`, `config` and `mcp` with an error that lists the names that exist; `status` reports it as `broken` with the same list. `local` is reserved, and `init` does not take `--env`.
+An environment replaces the `[source]` or `[store]` section (or both) of the file when you pass `--env NAME` to `sync`, `query`, `status`, `eval`, `config`, `mcp` or `watch`. Write it as `[env.NAME.source]` or `[env.NAME.store]`, with `type` set, because the whole section is replaced and nothing is merged. Each environment keeps its own index in `.basamento/env/NAME/`, so syncing one never changes another. An unknown name stops `sync`, `query`, `eval`, `config` and `mcp` with an error that lists the names that exist; `status` reports it as `broken` with the same list. `local` is reserved, and `init` does not take `--env`.
 
-Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basalt.toml`.
+Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basamento.toml`.

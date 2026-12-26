@@ -1,18 +1,18 @@
 #!/bin/sh
-# Installs the latest Basalt release for this user, without administrator rights:
+# Installs the latest Basamento release for this user, without administrator rights:
 #
-#   curl -fsSL https://github.com/UniverLab/basalt/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/UniverLab/basamento/releases/latest/download/install.sh | sh
 #
 # The archive is checked against SHA256SUMS.txt of the same release. A missing entry or a
 # checksum that does not match stops the install before anything is written.
 #
 # Environment:
-#   BASALT_INSTALL_DIR  where the binary goes (default: $HOME/.local/bin)
-#   BASALT_RELEASE_BASE the releases URL (default: GitHub's; a test points it elsewhere)
+#   BASAMENTO_INSTALL_DIR  where the binary goes (default: $HOME/.local/bin)
+#   BASAMENTO_RELEASE_BASE the releases URL (default: GitHub's; a test points it elsewhere)
 set -eu
 
-base=${BASALT_RELEASE_BASE:-https://github.com/UniverLab/basalt/releases}
-dest=${BASALT_INSTALL_DIR:-$HOME/.local/bin}
+base=${BASAMENTO_RELEASE_BASE:-https://github.com/UniverLab/basamento/releases}
+dest=${BASAMENTO_INSTALL_DIR:-$HOME/.local/bin}
 
 die() {
   printf 'install: %s\n' "$1" >&2
@@ -25,7 +25,7 @@ target() {
     Linux/x86_64) echo x86_64-unknown-linux-gnu ;;
     Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-gnu ;;
     Darwin/arm64) echo aarch64-apple-darwin ;;
-    *) die "no Basalt release for $(uname -s) $(uname -m)" ;;
+    *) die "no Basamento release for $(uname -s) $(uname -m)" ;;
   esac
 }
 
@@ -59,12 +59,12 @@ main() {
   tgt=$(target)
   tag=$(latest_tag)
   version=${tag#v}
-  name="basalt-rag-${tag}-${tgt}.tar.gz"
+  name="basamento-${tag}-${tgt}.tar.gz"
   url="$base/download/$tag"
 
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
-  printf 'Installing Basalt %s for %s\n' "$version" "$tgt"
+  printf 'Installing Basamento %s for %s\n' "$version" "$tgt"
   curl -fsSL -o "$work/$name" "$url/$name" || die "cannot download $name"
   curl -fsSL -o "$work/SHA256SUMS.txt" "$url/SHA256SUMS.txt" || die "cannot download SHA256SUMS.txt"
 
@@ -74,15 +74,15 @@ main() {
 
   mkdir "$work/unpacked"
   tar -xzf "$work/$name" -C "$work/unpacked"
-  bin=$(find "$work/unpacked" -type f -name basalt-rag)
-  [ -n "$bin" ] && [ "$(printf '%s\n' "$bin" | wc -l)" -eq 1 ] || die "the archive does not hold exactly one basalt-rag binary"
+  bin=$(find "$work/unpacked" -type f -name basamento)
+  [ -n "$bin" ] && [ "$(printf '%s\n' "$bin" | wc -l)" -eq 1 ] || die "the archive does not hold exactly one basamento binary"
 
   mkdir -p "$dest"
-  install -m 755 "$bin" "$dest/basalt-rag"
-  printf 'Installed %s to %s\n' "$version" "$dest/basalt-rag"
+  install -m 755 "$bin" "$dest/basamento"
+  printf 'Installed %s to %s\n' "$version" "$dest/basamento"
   case ":$PATH:" in
     *":$dest:"*) ;;
-    *) printf 'Add %s to your PATH to run basalt-rag from any folder.\n' "$dest" ;;
+    *) printf 'Add %s to your PATH to run basamento from any folder.\n' "$dest" ;;
   esac
 }
 

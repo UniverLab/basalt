@@ -1,18 +1,18 @@
-# Installs the latest Basalt release for this user, without administrator rights:
+# Installs the latest Basamento release for this user, without administrator rights:
 #
-#   irm https://github.com/UniverLab/basalt/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/UniverLab/basamento/releases/latest/download/install.ps1 | iex
 #
 # The archive is checked against SHA256SUMS.txt of the same release. A missing entry or a
 # checksum that does not match stops the install before anything is written.
 #
 # Environment:
-#   BASALT_INSTALL_DIR  where the binary goes (default: %LOCALAPPDATA%\Programs\basalt-rag)
-#   BASALT_RELEASE_BASE the releases URL (default: GitHub's; a test points it elsewhere)
+#   BASAMENTO_INSTALL_DIR  where the binary goes (default: %LOCALAPPDATA%\Programs\basamento)
+#   BASAMENTO_RELEASE_BASE the releases URL (default: GitHub's; a test points it elsewhere)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$base = if ($env:BASALT_RELEASE_BASE) { $env:BASALT_RELEASE_BASE } else { 'https://github.com/UniverLab/basalt/releases' }
-$dest = if ($env:BASALT_INSTALL_DIR) { $env:BASALT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\basalt-rag' }
+$base = if ($env:BASAMENTO_RELEASE_BASE) { $env:BASAMENTO_RELEASE_BASE } else { 'https://github.com/UniverLab/basamento/releases' }
+$dest = if ($env:BASAMENTO_INSTALL_DIR) { $env:BASAMENTO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\basamento' }
 
 function Fail([string]$Message) {
   throw "install: $Message"
@@ -35,18 +35,18 @@ function Get-LatestTag {
 }
 
 $arch = $env:PROCESSOR_ARCHITECTURE
-if ($arch -ne 'AMD64') { Fail "no Basalt release for Windows $arch" }
+if ($arch -ne 'AMD64') { Fail "no Basamento release for Windows $arch" }
 $target = 'x86_64-pc-windows-msvc'
 
 $tag = Get-LatestTag
 $version = $tag.Substring(1)
-$name = "basalt-rag-$tag-$target.zip"
+$name = "basamento-$tag-$target.zip"
 $url = "$base/download/$tag"
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-  Write-Output "Installing Basalt $version for $target"
+  Write-Output "Installing Basamento $version for $target"
   $archive = Join-Path $work $name
   $sums = Join-Path $work 'SHA256SUMS.txt'
   Invoke-WebRequest -Uri "$url/$name" -OutFile $archive -UseBasicParsing
@@ -61,14 +61,14 @@ try {
 
   $unpacked = Join-Path $work 'unpacked'
   Expand-Archive -Path $archive -DestinationPath $unpacked
-  $bins = @(Get-ChildItem -Path $unpacked -Recurse -File -Filter 'basalt-rag.exe')
-  if ($bins.Count -ne 1) { Fail 'the archive does not hold exactly one basalt-rag.exe' }
+  $bins = @(Get-ChildItem -Path $unpacked -Recurse -File -Filter 'basamento.exe')
+  if ($bins.Count -ne 1) { Fail 'the archive does not hold exactly one basamento.exe' }
 
   New-Item -ItemType Directory -Path $dest -Force | Out-Null
-  Copy-Item -Path $bins[0].FullName -Destination (Join-Path $dest 'basalt-rag.exe') -Force
-  Write-Output "Installed $version to $(Join-Path $dest 'basalt-rag.exe')"
+  Copy-Item -Path $bins[0].FullName -Destination (Join-Path $dest 'basamento.exe') -Force
+  Write-Output "Installed $version to $(Join-Path $dest 'basamento.exe')"
   $onPath = ($env:Path -split ';') -contains $dest
-  if (-not $onPath) { Write-Output "Add $dest to your PATH to run basalt-rag from any folder." }
+  if (-not $onPath) { Write-Output "Add $dest to your PATH to run basamento from any folder." }
 } finally {
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

@@ -1,5 +1,5 @@
 # UniverLab's default cargo-deny policy (workflows/config/deny.toml) plus the
-# exceptions Basalt needs, listed under [advisories].
+# exceptions Basamento needs, listed under [advisories].
 
 [graph]
 all-features = true

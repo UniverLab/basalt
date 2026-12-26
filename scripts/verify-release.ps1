@@ -3,7 +3,7 @@ param([Parameter(Mandatory = $true)][string]$Binary)
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path $Binary).Path
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
-$env:BASALT_HOME = Join-Path $work 'home'
+$env:BASAMENTO_HOME = Join-Path $work 'home'
 $notes = Join-Path $work 'notes'
 New-Item -ItemType Directory -Force -Path $notes | Out-Null
 Set-Content -Path (Join-Path $notes 'shop.md') -Value "# Workshop`n`nThe lathe is oiled every Monday."

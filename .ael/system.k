@@ -2,7 +2,7 @@ import ael
 import ael.impl
 import ael.ref
 
-# basalt architecture. `basalt` is the library: it owns every file under crates/basalt-rag-core/src/, so a new
+# basamento architecture. `basamento` is the library: it owns every file under crates/basamento-core/src/, so a new
 # file falls in it without editing this spec. Its children own narrower globs inside it.
 # The library holds all behaviour and never depends on the command line.
 #
@@ -10,12 +10,12 @@ import ael.ref
 # neither the index, nor the model, nor the command line.
 #
 # External-crate boundaries (rusqlite, reqwest) are not visible to ael, so
-# scripts/gates.sh `architecture` checks them over the `use` lines and paths in crates/basalt-rag-core/src/.
+# scripts/gates.sh `architecture` checks them over the `use` lines and paths in crates/basamento-core/src/.
 # contributing/gates.md states the rule.
 
-ael.Component("basalt") {
-    title = "Basalt library"
-    statement = "Turns folders into searchable collections: configuration, sync, query, init and the rest of the library. Owns every file under crates/basalt-rag-core/src/ not claimed by a child."
+ael.Component("basamento") {
+    title = "Basamento library"
+    statement = "Turns folders into searchable collections: configuration, sync, query, init and the rest of the library. Owns every file under crates/basamento-core/src/ not claimed by a child."
     forbids = [
         ael.Forbid(ref.component("cli")) {
             reason = "The library holds all behaviour and never depends on the command line."
@@ -25,11 +25,11 @@ ael.Component("basalt") {
 
 ael.Component("cli") {
     title = "Command line"
-    statement = "The basalt-rag binary: parses arguments and prints. Nothing in the library depends on it."
+    statement = "The basamento binary: parses arguments and prints. Nothing in the library depends on it."
 }
 
 ael.Component("text") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Splitting and fusing"
     statement = "Cuts text into passages and fuses ranked lists. No input or output: no index, no model."
     forbids = [
@@ -43,19 +43,19 @@ ael.Component("text") {
 }
 
 ael.Component("store") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Index and vectors"
     statement = "Reads and writes the SQLite index and the sqlite-vec vector table. The only library modules that use rusqlite."
 }
 
 ael.Component("model") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Embedding model"
     statement = "Downloads the embedding model and runs it. The only library module that uses reqwest."
 }
 
 ael.Component("contract") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Pipeline contracts"
     statement = "The traits between the stages (Source, Parser, Chunker, Store and Retriever) and the types they pass. Stages use these traits only, never another stage's implementation."
     forbids = [
@@ -75,7 +75,7 @@ ael.Component("contract") {
 }
 
 ael.Component("retrieve") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Hybrid retrieval"
     statement = "Runs the word and meaning searches a mode needs and fuses their ranked lists. Reaches the index only through the Store contract."
     forbids = [
@@ -89,7 +89,7 @@ ael.Component("retrieve") {
 }
 
 ael.Component("parser") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Parsing"
     statement = "Turns the bytes of one file into Markdown or plain text, or into PDF pages through the child process. Stages use the Parser contract only; it never names the index or the model."
     forbids = [
@@ -103,7 +103,7 @@ ael.Component("parser") {
 }
 
 ael.Component("source") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Local folder"
     statement = "Lists and reads the files of a folder. The first implementation of the Source contract."
     forbids = [
@@ -117,53 +117,53 @@ ael.Component("source") {
 }
 
 ael.Component("errors") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Error type"
     statement = "The one error type the library returns. It carries database errors as text and never names rusqlite."
 }
 
 impl.Bind(ref.component("cli")) {
-    owns = [impl.glob("crates/basalt-rag/src/**")]
+    owns = [impl.glob("crates/basamento/src/**")]
 }
 
-impl.Bind(ref.component("basalt")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/**")]
+impl.Bind(ref.component("basamento")) {
+    owns = [impl.glob("crates/basamento-core/src/**")]
 }
 
 impl.Bind(ref.component("text")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/chunk*"), impl.glob("crates/basalt-rag-core/src/fuse*"), impl.glob("crates/basalt-rag-core/src/plan*"), impl.glob("crates/basalt-rag-core/src/plan/**")]
+    owns = [impl.glob("crates/basamento-core/src/chunk*"), impl.glob("crates/basamento-core/src/fuse*"), impl.glob("crates/basamento-core/src/plan*"), impl.glob("crates/basamento-core/src/plan/**")]
 }
 
 impl.Bind(ref.component("store")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/index*"), impl.glob("crates/basalt-rag-core/src/vectors*"), impl.glob("crates/basalt-rag-core/src/sqlite_ext*")]
+    owns = [impl.glob("crates/basamento-core/src/index*"), impl.glob("crates/basamento-core/src/vectors*"), impl.glob("crates/basamento-core/src/sqlite_ext*")]
 }
 
 impl.Bind(ref.component("model")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/embed/**")]
+    owns = [impl.glob("crates/basamento-core/src/embed/**")]
 }
 
 impl.Bind(ref.component("contract")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/contract*")]
+    owns = [impl.glob("crates/basamento-core/src/contract*")]
 }
 
 impl.Bind(ref.component("retrieve")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/retrieve*")]
+    owns = [impl.glob("crates/basamento-core/src/retrieve*")]
 }
 
 impl.Bind(ref.component("parser")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/parse.rs"), impl.glob("crates/basalt-rag-core/src/pdf/**"), impl.glob("crates/basalt-rag-core/src/isolate.rs")]
+    owns = [impl.glob("crates/basamento-core/src/parse.rs"), impl.glob("crates/basamento-core/src/pdf/**"), impl.glob("crates/basamento-core/src/isolate.rs")]
 }
 
 impl.Bind(ref.component("source")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/scan*")]
+    owns = [impl.glob("crates/basamento-core/src/scan*")]
 }
 
 impl.Bind(ref.component("errors")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/error.rs")]
+    owns = [impl.glob("crates/basamento-core/src/error.rs")]
 }
 
 ael.Component("pgstore") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Postgres store"
     statement = "The Postgres implementation of the Store contract (`[store] type = \"pgvector\"`): the schema, the SQL and the connection. Reaches the rest of the library through the contract only."
     forbids = [
@@ -186,11 +186,11 @@ ael.Component("pgstore") {
 }
 
 impl.Bind(ref.component("pgstore")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/pgstore.rs"), impl.glob("crates/basalt-rag-core/src/pgstore/**")]
+    owns = [impl.glob("crates/basamento-core/src/pgstore.rs"), impl.glob("crates/basamento-core/src/pgstore/**")]
 }
 
 ael.Component("qdrant") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Qdrant store"
     statement = "The Qdrant implementation of the Store contract (`[store] type = \"qdrant\"`): points, payloads, filters and the HTTP requests. It sends requests through the Transport trait it owns; the HTTP client that implements it lives in the model component. Reaches the rest of the library through the contract only."
     forbids = [
@@ -216,11 +216,11 @@ ael.Component("qdrant") {
 }
 
 impl.Bind(ref.component("qdrant")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/qdrant/**")]
+    owns = [impl.glob("crates/basamento-core/src/qdrant/**")]
 }
 
 ael.Component("compare") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Environment comparison"
     statement = "`eval --compare`: the same questions over two environments, the difference of their numbers, and the refusal when the two are not built alike. Reaches the stores through the pipeline and the search only."
     forbids = [
@@ -243,11 +243,11 @@ ael.Component("compare") {
 }
 
 impl.Bind(ref.component("compare")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/compare*")]
+    owns = [impl.glob("crates/basamento-core/src/compare*")]
 }
 
 ael.Component("remote") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Cloud sources"
     statement = "Reads folders and documents from cloud services. Reaches the rest of the library through the Source contract only."
     forbids = [
@@ -276,11 +276,11 @@ ael.Component("remote") {
 }
 
 impl.Bind(ref.component("remote")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/remote/**")]
+    owns = [impl.glob("crates/basamento-core/src/remote/**")]
 }
 
 ael.Component("rerank") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Reranking"
     statement = "Reorders the ranked passages of a search with a second scoring pass. Receives its candidates from its caller and never reads the index."
     forbids = [
@@ -306,11 +306,11 @@ ael.Component("rerank") {
 }
 
 impl.Bind(ref.component("rerank")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/rerank/**")]
+    owns = [impl.glob("crates/basamento-core/src/rerank/**")]
 }
 
 ael.Component("commands") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "External commands"
     statement = "Runs the external commands a person configures for parsing or processing. Stages use the contracts only, never the command implementation."
     forbids = [
@@ -333,11 +333,11 @@ ael.Component("commands") {
 }
 
 impl.Bind(ref.component("commands")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/commands*.rs")]
+    owns = [impl.glob("crates/basamento-core/src/commands*.rs")]
 }
 
 ael.Component("evaluation") {
-    parent = ref.component("basalt")
+    parent = ref.component("basamento")
     title = "Evaluation"
     statement = "Measures how well a search answers a set of questions, and runs the matrix of settings that the measurements compare. Reaches the stores through the pipeline and the Store contract only."
     forbids = [
@@ -354,7 +354,7 @@ ael.Component("evaluation") {
 }
 
 impl.Bind(ref.component("evaluation")) {
-    owns = [impl.glob("crates/basalt-rag-core/src/eval.rs"), impl.glob("crates/basalt-rag-core/src/matrix/**")]
+    owns = [impl.glob("crates/basamento-core/src/eval.rs"), impl.glob("crates/basamento-core/src/matrix/**")]
 }
 
 ael.Component("compare-command") {
@@ -375,5 +375,5 @@ ael.Component("compare-command") {
 }
 
 impl.Bind(ref.component("compare-command")) {
-    owns = [impl.glob("crates/basalt-rag/src/compare_cmd.rs")]
+    owns = [impl.glob("crates/basamento/src/compare_cmd.rs")]
 }

@@ -19,19 +19,19 @@ jobs:
       postgres:
         image: pgvector/pgvector:pg17
         env:
-          POSTGRES_USER: basalt
-          POSTGRES_PASSWORD: basalt
-          POSTGRES_DB: basalt_test
+          POSTGRES_USER: basamento
+          POSTGRES_PASSWORD: basamento
+          POSTGRES_DB: basamento_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U basalt -d basalt_test"
+          --health-cmd "pg_isready -U basamento -d basamento_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
-      BASALT_TEST_PG_URL: postgres://basalt:basalt@localhost:5432/basalt_test
-      BASALT_TEST_QDRANT_URL: http://localhost:6333
+      BASAMENTO_TEST_PG_URL: postgres://basamento:basamento@localhost:5432/basamento_test
+      BASAMENTO_TEST_QDRANT_URL: http://localhost:6333
       KANI_VERSION: "0.68.0"
       AEL_VERSION: "0.2.0"
       LLVM_COV_VERSION: "0.8.7"

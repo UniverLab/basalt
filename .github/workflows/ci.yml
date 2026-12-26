@@ -32,33 +32,33 @@ jobs:
       postgres:
         image: pgvector/pgvector:pg17
         env:
-          POSTGRES_USER: basalt
-          POSTGRES_PASSWORD: basalt
-          POSTGRES_DB: basalt_test
+          POSTGRES_USER: basamento
+          POSTGRES_PASSWORD: basamento
+          POSTGRES_DB: basamento_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U basalt -d basalt_test"
+          --health-cmd "pg_isready -U basamento -d basamento_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
-      BASALT_TEST_PG_URL: postgres://basalt:basalt@localhost:5432/basalt_test
-      BASALT_TEST_QDRANT_URL: http://localhost:6333
+      BASAMENTO_TEST_PG_URL: postgres://basamento:basamento@localhost:5432/basamento_test
+      BASAMENTO_TEST_QDRANT_URL: http://localhost:6333
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked -p basalt-rag-core --features live-stores --test pg_live
-      - run: cargo test --locked -p basalt-rag-core --features live-stores --test qdrant_live
+      - run: cargo test --locked -p basamento-core --features live-stores --test pg_live
+      - run: cargo test --locked -p basamento-core --features live-stores --test qdrant_live
 
   example:
-    # The engine without the command line: basalt-rag-core's search example runs on a temporary folder.
+    # The engine without the command line: basamento-core's search example runs on a temporary folder.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo run --locked -p basalt-rag-core --example search
+      - run: cargo run --locked -p basamento-core --example search

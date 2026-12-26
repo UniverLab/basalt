@@ -208,10 +208,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "basalt-rag"
+name = "basamento"
 version = "0.1.0"
 dependencies = [
- "basalt-rag-core",
+ "basamento-core",
  "clap",
  "lopdf",
  "rmcp",
@@ -222,7 +222,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "basalt-rag-core"
+name = "basamento-core"
 version = "0.1.0"
 dependencies = [
  "dirs",

@@ -8,7 +8,7 @@ if command -v apt-get >/dev/null && [ ! -e /etc/ssl/certs/ca-certificates.crt ];
 fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export BASALT_HOME="$work/home"
+export BASAMENTO_HOME="$work/home"
 mkdir "$work/notes"
 printf '# Workshop\n\nThe lathe is oiled every Monday.\n' > "$work/notes/shop.md"
 cd "$work/notes"
