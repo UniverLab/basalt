@@ -36,6 +36,8 @@ pub fn is_local(config: &postgres::Config) -> bool {
 
 fn is_local_host(host: &Host) -> bool {
     match host {
+        // Unix sockets exist only on Unix.
+        #[cfg(unix)]
         Host::Unix(_) => true,
         Host::Tcp(name) => {
             name.eq_ignore_ascii_case("localhost")
@@ -75,7 +77,9 @@ pub fn prepare(config: &mut postgres::Config) -> Result<Transport, String> {
 pub fn describe(config: &postgres::Config) -> String {
     let host = match config.get_hosts().first() {
         Some(Host::Tcp(name)) => name.clone(),
-        Some(Host::Unix(_)) | None => "local socket".to_owned(),
+        #[cfg(unix)]
+        Some(Host::Unix(_)) => "local socket".to_owned(),
+        None => "local socket".to_owned(),
     };
     let port = config.get_ports().first().copied().unwrap_or(5432);
     let database = config.get_dbname().unwrap_or("(default database)");
