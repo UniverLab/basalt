@@ -481,3 +481,18 @@ fn query_where_refuses_a_condition_it_cannot_read_with_its_column_and_an_example
     assert!(text.contains("column"), "stderr: {text}");
     assert!(text.contains("Example:"), "stderr: {text}");
 }
+
+#[test]
+fn skill_prints_the_agent_skill_and_exits_zero() {
+    let dir = TempDir::new().expect("temp dir");
+    let output = run(dir.path(), &["skill"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    for heading in [
+        "## When to search",
+        "## How to write a good question",
+        "## How to cite",
+    ] {
+        assert!(text.contains(heading), "the skill has `{heading}`: {text}");
+    }
+}

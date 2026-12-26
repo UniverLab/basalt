@@ -37,6 +37,7 @@ use basalt_rag::progress::ProgressPrinter;
 use basalt_rag::prompt::ask;
 mod compare_cmd;
 mod matrix_cmd;
+mod skill;
 mod watch_cmd;
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -248,6 +249,8 @@ enum Command {
         #[arg(long)]
         no_watch: bool,
     },
+    /// Print the agent skill: when to search, how to write a question and how to cite
+    Skill,
 }
 
 /// Where `import` reads from.
@@ -311,6 +314,12 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Prints the settings that paste into a client's configuration, for `mcp --config`.
+fn print_mcp_config(client: Client) -> ExitCode {
+    println!("{}", config_text(client));
+    ExitCode::SUCCESS
 }
 
 fn run(command: Command) -> Result<ExitCode> {
@@ -402,10 +411,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Mcp {
             config: Some(client),
             ..
-        } => {
-            println!("{}", config_text(client));
-            Ok(ExitCode::SUCCESS)
-        }
+        } => Ok(print_mcp_config(client)),
         Command::Mcp {
             config: None,
             env,
@@ -413,6 +419,7 @@ fn run(command: Command) -> Result<ExitCode> {
         } => check_mcp_env(env.as_deref())
             .and_then(|()| serve_stdio(Box::new(CachedLoader::default()), env, !no_watch))
             .map(|()| ExitCode::SUCCESS),
+        Command::Skill => Ok(skill::print()),
     }
 }
 

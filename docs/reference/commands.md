@@ -1,6 +1,6 @@
-# Using basalt-rag
+# Commands
 
-`basalt-rag` turns a folder of notes into a collection you can search by words and by meaning.
+The reference of every `basalt-rag` command and option. The configuration keys are in [Configuration](config.md), the JSON output in [JSON output](json.md), and the errors in [Errors](errors.md).
 
 ## Start a collection
 
@@ -43,7 +43,7 @@ The collection reads the `.md`, `.txt` and `.pdf` files under its folder and kee
 
 After an update of `basalt-rag`, an index made by the older version is upgraded in place the first time it is used, and your collection keeps answering. If it cannot be upgraded, the command says so, and the next `sync` builds the index again from the folder; nothing in the folder is changed. An index made by a newer version of `basalt-rag` is never changed: each command that needs it stops and asks you to update `basalt-rag`.
 
-`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. With the default `provider = "onnx"` nothing about your documents leaves the machine (a remote provider is described in [Remote embedding services](#remote-embedding-services)). The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While new passages are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable. If you stop a `sync` part way, the next one carries on: the passages already embedded are kept. Changing `embed.model` makes the next `sync` embed every passage again.
+`sync` also gives each passage a meaning vector, made by a model that runs on your own CPU. With the default `provider = "onnx"` nothing about your documents leaves the machine (a remote provider is described in [Remote embedding services](config.md#remote-embedding-services)). The first `sync` downloads the model (`intfloat/multilingual-e5-small`, about 470 MB), its tokenizer (about 17 MB), and on Linux the ONNX Runtime library (about 8 MB). Before each download it prints what it fetches, from where and how big it is. Both are stored once per user in `~/.basalt`, shared by every collection, and checked against pinned SHA-256 values. A file that fails the check is deleted. Later syncs need no network. While new passages are embedded, `sync` prints progress to stderr: passages done, the total and the time left. If the model cannot be fetched, `sync` fails and names what it could not download; the previous index stays usable. If you stop a `sync` part way, the next one carries on: the passages already embedded are kept. Changing `embed.model` makes the next `sync` embed every passage again.
 
 Parsed text and vectors are kept in a cache, `.basalt/cache.db`, shared by every environment of the collection. A file whose bytes did not change is not parsed again, and a passage whose text was embedded before is not embedded again, even in another environment. Changing `[chunk]` re-splits the files without parsing them again; changing `[retrieve]` parses and embeds nothing. A repeated question is not embedded again either. The cache holds the text of your documents, so it is as private as the index: on Unix the `.basalt` folder is readable only by you (0700) and the cache file too (0600). On Windows the permissions of your user profile apply and nothing is changed. A cache entry that fails its checksum is computed again, and `sync` says how many it found damaged.
 
@@ -60,10 +60,12 @@ Markdown is split by heading, then by paragraph. Code blocks and tables are not 
 PDF files are read page by page. Each passage records the pages it spans, and `query` cites them as `pages 3-4` (or `page 3` when it is one page) where Markdown cites lines. Words split by a hyphen at a line end are joined. A header, footer or page number is left out when the same line repeats on at least half of the pages, in a document of three pages or more.
 
 - Each PDF is read in its own process with a 30-second limit. A file that crashes or runs past the limit is reported by name with the reason (`crashed: ...` or `timed out`), and the rest of the sync goes on. A failed file is not read again until it changes.
-- A PDF with no text layer (a scan) is reported as `scanned: no text layer` and is not indexed, unless `[parse] ocr` names a command that reads it (see [Other formats and scanned PDFs](#other-formats-and-scanned-pdfs)). Basalt does not ship an OCR engine. An encrypted PDF is reported as `encrypted`.
+- A PDF with no text layer (a scan) is reported as `scanned: no text layer` and is not indexed, unless `[parse] ocr` names a command that reads it (see [Other formats and scanned PDFs](config.md#other-formats-and-scanned-pdfs)). Basalt does not ship an OCR engine. An encrypted PDF is reported as `encrypted`.
 - A paragraph never runs over a page break, so a passage cites the page it is on; a word split across two pages is not joined.
 - Reading order is best effort: in two-column papers the lines of the two columns can be mixed in one passage.
 - Images, tables as structured data, and Office formats are not read.
+
+`basalt-rag sync --allow-empty` accepts a remote source whose listing is empty, and removes the files the index holds for it. Without the flag an empty listing stops the sync, so that a mistake in the bucket or folder name removes nothing (see [Cloud sources](config.md#cloud-sources)).
 
 ## Watch
 
@@ -165,137 +167,9 @@ basalt-rag query "torque" --where 'status = "open" and tags has "wheels"'
 
 A file whose block cannot be read is indexed without fields. A field no document has gives no results, and the output names it: a line on stderr, a `missing_fields` list in `--json` (each item with its `collection` and `field`), and the `notice` of the MCP `search`. The index format is version 5: an index from an older Basalt is upgraded, and its files are read again by the next `sync`.
 
-With `--json`, the output is one document:
+The `--json` output of each command is described in [JSON output](json.md). The error codes and exit codes are in [Errors](errors.md).
 
-```json
-{"version": 4, "query": "calibracion", "mode": "hybrid", "pending_files": 0, "results": [{"collection": "notes", "file": "notes/a.md", "heading_path": "Lab > Setup", "start_line": 5, "end_line": 5, "page_start": null, "page_end": null, "text": "...", "found_by": "hybrid", "ranks": {"words": 1, "meaning": 3}, "score": 0.0325}], "problems": []}
-```
-
-`collection` names the collection a result comes from. `problems` lists each collection that could not answer, with `collection`, `code` and `message`; it is empty when all of them answered.
-
-For a PDF passage, `start_line` and `end_line` are `null` and `page_start` and `page_end` give the first and last page; for Markdown and text they are `null`.
-
-`pending_files` is the number of changed files that are still not in the index: zero after a sync, and zero with `--no-sync`, which does not check. When it is above zero, the results come from the index as it is.
-
-`found_by` says which search ranked the passage: `words`, `meaning`, or `hybrid` when both did. `ranks` gives its 1-based place in each search, or `null` when that search did not find it. `score` is the fused score; higher is better.
-
-Errors under `--json` are printed the same way on stdout, with `"error": {"code": ..., "message": ...}`. Codes: `no_collection`, `unknown_collection`, `name_taken`, `bad_name`, `registry`, `empty_query`, `bad_limit`, `bad_filter`, `io`, `config`, `db`, `model`, `model_mismatch`, `network`, `busy`, `internal`, `eval`. A problem of one collection among several has the code `missing_folder` when its folder is gone. `internal` means a step that cannot fail for valid input did fail (a bug); it is reported with the message and the command.
-
-Exit codes: `0` success, `1` error, `2` wrong usage.
-
-## Other formats and scanned PDFs
-
-Basalt reads Markdown, plain text and PDF itself. For other files, and for scanned PDFs, a
-collection can name a program that makes the text: it goes in `basalt.toml`, and Basalt ships
-none of them.
-
-```toml
-[parse]
-timeout_seconds = 120                  # limit of each run, in seconds (default 120)
-ocr = ["python3", "/absolute/path/rapidocr_page.py", "{input}", "{page}"]
-[parse.commands]
-docx = ["pandoc", "{input}", "-t", "markdown"]
-```
-
-- `[parse.commands]` maps an extension to a command. `{input}` is the file path; the program's
-  standard output is the text. It runs without a shell, in a temporary folder, and is ended at
-  `timeout_seconds` or when it writes more than 32 MiB.
-- `ocr` runs for PDF pages with no text. With `{page}` it runs once per blank page; without it,
-  it runs once for a PDF whose pages are all blank.
-- A command that fails, times out or is not installed leaves its file out; `sync` says which
-  file and why, and the rest of the sync goes on.
-- The commands only run after you confirm them. `basalt-rag sync` shows them and asks once, and
-  asks again when they change; `sync --yes` confirms without asking. Without a terminal, sync
-  stops before running anything. `query`, `mcp` and watchers leave unconfirmed files pending.
-  The confirmation is kept in `~/.basalt/consent.toml`, outside the collection.
-- Each output is cached, so a command runs once per file and command.
-
-Tesseract reads images (scans saved as PNG or JPEG). Tesseract 5 writes to standard output when
-its output name is `stdout`, so the image types map straight to it:
-
-```toml
-[parse.commands]
-png = ["tesseract", "{input}", "stdout"]
-jpg = ["tesseract", "{input}", "stdout"]
-```
-
-Docling reads Office files, HTML and PDF, and writes Markdown into a folder rather than to standard
-output, so the example takes a small script. It is written for the docling 2.x command line
-(`pip install docling`); `--to md` and `--output DIR` are from its CLI reference, and this example
-has not been run against a specific release here. Save this as `docling_md.sh`, make it executable,
-and give its absolute path:
-
-```sh
-#!/bin/sh
-# Prints the Markdown that docling makes of the file given as $1.
-out=$(mktemp -d) || exit 1
-docling --to md --output "$out" "$1" >/dev/null 2>&1 || { rm -rf "$out"; exit 1; }
-cat "$out"/*.md
-rm -rf "$out"
-```
-
-```toml
-[parse.commands]
-docx = ["sh", "/absolute/path/docling_md.sh", "{input}"]
-pptx = ["sh", "/absolute/path/docling_md.sh", "{input}"]
-```
-
-RapidOCR (ONNX, CPU) is a light OCR engine. Install it with `pip install rapidocr onnxruntime
-pypdfium2`, save this as `rapidocr_page.py`, and give its absolute path in `ocr`. The snippet
-follows the RapidOCR 3.x Python API as published; it has not been run against a specific release
-here:
-
-```python
-import sys, pypdfium2
-from rapidocr import RapidOCR
-page = pypdfium2.PdfDocument(sys.argv[1])[int(sys.argv[2]) - 1]
-result = RapidOCR()(page.render(scale=200 / 72).to_numpy())
-print("\n".join(result.txts or []))
-```
-
-## Postgres
-
-A collection can keep its index in Postgres, so a team searches the same collection. Only the store changes; the folder and the commands stay the same:
-
-```toml
-[store]
-type = "pgvector"
-url_env = "BASALT_PG_URL"   # the name of the variable that holds the connection address
-schema = "basalt"           # optional: letters, digits and _ only
-index = "exact"             # optional: exact (default) or hnsw
-```
-
-- The address is never written in `basalt.toml`. Set the variable, for example `export BASALT_PG_URL=postgres://user:password@host:5432/db`. A missing variable is an error that names it.
-- Several collections can share one database and schema without mixing: each is keyed by `collection`. Without it, the key is the name the folder is registered under (see [Collections](#collections)), or the folder's name when it is not registered. With `--env prod` the default key gets `@prod` added (`notes@prod`), so two environments of one folder do not share rows. Set `collection` yourself to pick a key; it is used as written, whatever environment is chosen.
-- The first `sync` creates the schema and tables. It needs the `vector` extension and, for search by words, the `unaccent` extension. If the account may not create them, `sync` prints the exact SQL an administrator has to run, and stops.
-- Connections use TLS unless the host is this machine (`localhost`, an address in 127.0.0.0/8 or `::1`, or a socket). A remote host always uses TLS and checks the server certificate; `sslmode` in the address cannot turn that off.
-- Search by meaning uses the same distance as the SQLite index (`exact`). Search by words uses Postgres full-text search with the `simple` configuration and accents removed, so the results are not guaranteed to match SQLite's exactly.
-- `index = "hnsw"` builds an approximate cosine index for search by meaning. The default `exact` scans every passage, and uses the same distance as SQLite.
-- One sync at a time writes a collection. A second sync of the same collection stops with a busy error.
-- A folder keeps a random id in `.basalt/collection.id`, and the store keeps the same id. A different folder that uses the same collection key is refused: give it its own `collection`.
-- `status` shows the connection, the version of the `vector` extension and the size of this collection's rows in the tables, without indexes. Other collections of the same schema are not counted.
-- `status` runs the same checks on the Postgres store as on the SQLite index, and before the first sync it says there is no index yet. The time of the last sync is not tracked for Postgres yet, so `status` shows `never`.
-
-## Qdrant
-
-A collection can keep its index in a Qdrant server. Only the store changes; the folder and the commands stay the same:
-
-```toml
-[store]
-type = "qdrant"
-url = "https://qdrant.example.com:6333"   # http is accepted only for this machine
-collection = "notes"                      # the Qdrant collection that holds the points
-api_key_env = "BASALT_QDRANT_KEY"         # optional: the variable that holds the API key
-```
-
-- The key is never written in `basalt.toml`. Set the variable, for example `export BASALT_QDRANT_KEY=...`. A missing variable is an error that names it, and no key appears in output, errors or `--json`.
-- `http` is accepted only for `localhost`, an address in 127.0.0.0/8 or `::1`. An address with a user name or password is refused: the key goes in `api_key_env`.
-- The first `sync` creates the Qdrant collection with a dense vector (the size of the embedding model, cosine distance) and a sparse vector for words. A collection that exists with another size or distance is refused and left unchanged.
-- Several folders can share one Qdrant collection: each folder's points carry its own key (the folder's name, with `@env` when one is set), as with Postgres. The `collection` above is the Qdrant collection, not that key.
-- Search by meaning is the same as with SQLite. Search by words uses sparse term vectors weighted by the server's inverse document frequency, so its results are not promised to be identical to SQLite's.
-- Replacing a file writes its new passages first, then its file marker, then removes the old passages. A search never returns old and new passages together, and an interrupted replacement is finished by the next `sync`.
-- Qdrant has no lock: only one machine may `sync` a collection at a time. The local lock covers one machine only.
-- `status` shows the connection, the server version and the number of passages.
+`basalt-rag query --no-rerank` leaves the second pass out of one search, even when `[retrieve] rerank` is set (see [Configuration](config.md#retrieve)).
 
 ## Status
 
@@ -326,9 +200,8 @@ What `status` looks for:
 - A `basalt.toml` that does not parse, an `embed.model` this version does not support, or an index that cannot be read: `broken`. The fix is named on its line.
 - Files that were skipped, with the reason, and files that produced no passages (empty ones, for example): listed, but they do not change the verdict, which stays `ready`.
 - Files whose YAML block could not be read: listed with a count, as `N with an unreadable YAML block: indexed without fields`. They are indexed, so they do not change the verdict either; their fields are simply missing from `--where`.
-- Commands in `[parse]` that you have not confirmed yet: `commands not confirmed, so files they read are left out of search`, fixed by `sync`. The verdict stays `ready`; the files they read wait for that confirmation (see [Other formats and scanned PDFs](#other-formats-and-scanned-pdfs)).
+- Commands in `[parse]` that you have not confirmed yet: `commands not confirmed, so files they read are left out of search`, fixed by `sync`. The verdict stays `ready`; the files they read wait for that confirmation (see [Other formats and scanned PDFs](config.md#other-formats-and-scanned-pdfs)).
 
-`--json` prints the same content as one document, with `"version": 1`: `verdict` (`ready`, `out_of_date` or `broken`), `files`, `passages`, `pending`, `model` (`name` and `downloaded`), `index_bytes`, `models_bytes`, `last_sync` (seconds since 1970, or `null`), `skipped`, `empty_files` and `unreadable` (the number of files whose YAML block could not be read), and `problems`, each with its `verdict`, `message` and `fix`.
 
 `status` exits with `1` only when the collection is broken, and with `0` when it is ready or out of date. It never changes the index or the folder, and never downloads anything, so it works offline. If the folder is not a collection, it fails as the other commands do.
 
@@ -359,7 +232,6 @@ basalt-rag eval --min-recall 0.8
 It runs the three modes (`words`, `meaning`, `hybrid`) and reports, for each one, the mean recall@k, MRR and nDCG@k over the answered questions. `--k` is the cutoff (default 5, at least 1). The text starts with the model, the passage settings and the number of passages in the index, because two reports with different ones are not comparable. Then come the counts: `questions` is the number of lines, `answered` the ones with an expected source in the index, and `not in the index` the ones whose expected sources are all missing from it. Those are left out of the means.
 
 - `--failures` lists the questions whose expected source did not appear in the first k hybrid results, with the sources missing and the files that came back instead.
-- `--json` prints the same numbers as one document (`json_version` 1), with the failures always included.
 - `--min-recall` makes the command fail with exit code 1 when hybrid recall@k is below the value, for use in CI. The message gives the recall it reached. It fails too when no question is answered, because recall cannot be checked then.
 
 `eval` changes nothing. It does not sync the folder, and it does not write the index; when changed files are not in the index yet, it says so, and the numbers come from the index as it is. Run `basalt-rag sync` first to measure the current notes. The same questions over the same index give the same numbers every run. Meaning and hybrid need the model, which is loaded as for `query`.
@@ -414,7 +286,6 @@ The comparison refuses to run when the two indexes were not built with the same 
 
 `--max-drop 0.02` makes the command exit with code 1 when nDCG@k of the second environment is lower than the first by more than 0.02. The report is printed first. Query times are the median and the 95th percentile over three measured runs, after one run that warms the stores up.
 
-`--json` prints the same numbers as one document (`json_version` 1): `a` and `b` with their `environment`, `store`, `recall`, `mrr`, `ndcg`, `p50_ms` and `p95_ms`, then `difference`, `disagreements` and `different`.
 
 The comparison changes neither index, and a remote store is only read. Different stores do not give identical results for the same questions, so the comparison does not promise that; it shows the size of the difference, so that you can decide whether it is acceptable before you move.
 
@@ -432,7 +303,7 @@ basalt-rag import canopy --yes       # do it without asking
 - Canopy's exclusions in `~/.canopy/ragignore` carry over to every new collection, written to its `.ragignore`. Only plain names and extensions translate, such as `drafts`, `~$` or `\.tmp$`. Any other regular expression is listed with its reason and is not carried over.
 - Folders that are missing, already collections, or already have a `basalt.toml` are reported and skipped. Running the command again is harmless.
 - Canopy's files are only read. Canopy does not need to be running, or installed.
-- Canopy's vectors are not reused: every document is read and embedded again. The command says so, gives a rough duration before it starts (from the file count, at about 30 files a minute), and prints the real pace while it runs. The first run also downloads the model.
+- Canopy's vectors are not reused: every document is read and embedded again. The command says so, gives a rough duration before it starts (from the file count), and prints the real pace while it runs. The first run also downloads the model.
 - With no Canopy configuration, it says so and exits without error.
 
 ## Agents
@@ -456,100 +327,11 @@ The server has three tools:
 
 The tools never create, forget or reconfigure a collection, and they read only what is indexed. Passage text is quoted document text, and the notice says so: an agent treats it as content, not as instructions. An answer holds at most 10 passages, each cut to 1600 characters, and at most 12000 bytes of passages in all; passages past that are left out from the lowest rank and counted in `omitted`. The embedding model is loaded by the first search of a server and stays loaded while the server runs.
 
-### Cloud sources
 
-`[source] type` can also be a cloud bucket or folder. The collection, its searches and its settings stay the same; only the source changes:
+## Agent skill
 
-```toml
-[source]
-type = "s3"                   # Amazon S3, or R2 and other compatible services with endpoint
-bucket = "my-notes"
-prefix = "team/"              # optional: only the objects under this prefix
-region = "auto"               # optional
-endpoint = "https://<account>.r2.cloudflarestorage.com"   # optional; https, or http on this machine only
-access_key_env = "R2_ACCESS_KEY"   # optional: the variable that holds the key
-secret_key_env = "R2_SECRET_KEY"   # optional: the variable that holds the secret
-session_token_env = "R2_SESSION_TOKEN"   # optional: the variable that holds a session token
-```
+`basalt-rag skill` prints a skill for an agent: when to search the collections, how to write a good question, and how to cite the passages in an answer. Save the output where your agent reads its skills, for example as a `SKILL.md` file. It takes no options.
 
-- `type = "azblob"` takes `account`, `container` and `prefix`; its key is read from `AZURE_STORAGE_KEY` or, failing that, a SAS token from `AZURE_STORAGE_SAS_TOKEN` (or the names given by `account_key_env` and `sas_token_env`).
-- `type = "gdrive"` takes `folder`; its access token is read from `GDRIVE_ACCESS_TOKEN` (or `access_token_env`).
-- S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` when no `*_env` name is given.
+## Config
 
-`basalt.toml` never holds a secret: it names the variable, and a missing variable stops the command with an error that names it. Basalt only reads from the source: nothing is written, moved or deleted there. Files over 64 MiB, Google-native files (Docs, Sheets and Slides, which have no bytes to read: export them first) and the types a folder skips are left out and listed as skipped. `sync` reads an object again only when its size or its change mark (ETag, MD5 or modification time) differs from the last sync, and removes the ones that are gone. A listing that comes back empty while the index holds files stops the `sync` with an error, and removes nothing. When the bucket or folder really is empty, `sync --allow-empty` accepts that listing and removes the files the index holds. A listing that fails or stops early (a later page that does not arrive) also removes nothing: the `sync` fails. An interrupted `sync` keeps each object it had already committed, so the next `sync` does not download those again. The exclusion rules are the folder's: a `.ragignore` object at the root (gitignore syntax), the `node_modules` and `target` folders, and with `respect_gitignore = true` the `.gitignore` objects. Watching a bucket for changes is not supported: `watch = true` is an error for a remote source.
-
-A `query --json` result from a remote collection carries `uri`, the object's address (`s3://bucket/key`, `azblob://account/container/path` or `gdrive://folder/path`), with no credentials. `file` is still the relative path. A local result has no `uri`.
-
-## Settings
-
-`basalt.toml` has one section per stage. A missing section or key takes its default, so an empty file works. `init` writes every key with its default in a comment.
-
-```toml
-[source]
-type = "local"                # local, s3, azblob or gdrive; the remote ones are described below
-respect_gitignore = false     # true also leaves out the files that .gitignore lists
-# watch = true                # false leaves this collection out of `watch` and `mcp`
-
-[parse]                       # commands for other formats and scans; see below
-# timeout_seconds = 120        # limit of each command run, in seconds (1 or more)
-# ocr = ["tesseract", "{input}", "stdout"]   # PDF pages with no text; {page} when present
-# [parse.commands]             # extension = [program, arguments...]; {input} is the file
-
-[chunk]
-max_passage_chars = 1600      # longest passage, in units of `unit`
-overlap_chars = 200           # units repeated at the start of the next passage
-strategy = "markdown"         # markdown, recursive, fixed or semantic
-unit = "chars"                # chars, or tokens of the embedding model
-# semantic_threshold = 0.9    # with strategy = "semantic" only: where it cuts, from 0 to 1
-# parent = false               # true also keeps parents, returned by results
-# parent_max = 6400             # with parent = true only: longest parent, larger than max_passage_chars
-# context = "none"              # none or headings: title and heading path before each passage
-
-[embed]
-provider = "onnx"             # onnx (this machine), openai or ollama (the text may leave the machine)
-model = "intfloat/multilingual-e5-small"  # the model that makes the meaning vectors
-# base_url = "https://api.openai.com/v1"  # openai and ollama only; ollama default http://localhost:11434
-# api_key_env = "OPENAI_API_KEY" # openai: required for the default address; the variable holds the key
-# dimensions = 1536            # openai only: vector size; without it the first answer decides
-# price_per_million_tokens = 0.02  # optional: the cost in US dollars that sync and sync --dry-run estimate
-
-[store]
-type = "sqlite"               # sqlite (this folder's index), pgvector (Postgres, see Postgres below) or qdrant (see Qdrant below)
-# url_env = "BASALT_PG_URL"   # pgvector only: the variable that holds the connection address
-# schema = "basalt"           # pgvector only: letters, digits and _
-# collection = "notes"        # pgvector: the key of this collection in the shared tables; qdrant: the Qdrant collection
-# index = "exact"             # pgvector only: exact or hnsw
-# url = "https://qdrant.example.com:6333"  # qdrant only: the server; http only for this machine
-# api_key_env = "BASALT_QDRANT_KEY"        # qdrant only: the variable that holds the API key
-
-[retrieve]
-mode = "hybrid"               # words, meaning or hybrid (`query --mode` still sets it per search)
-alpha = 0.5                   # weight of meaning in hybrid search, from 0 to 1
-top_k = 5                     # results a query prints (parents with `[chunk] parent`), unless `query --limit` says otherwise
-rerank = "none"               # "none", or "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1" to read the best results again
-rerank_candidates = 50        # how many results of the chosen mode the second pass reads, from 5 to 200
-
-[eval]                        # matrix = values to compare, see eval --matrix
-```
-
-### Remote embedding services
-
-`provider = "openai"` and `provider = "ollama"` send the text of the passages, and the question of each search, to the address `base_url` names. With `ollama` on this machine (`localhost`, an address in 127.0.0.0/8 or `::1`) nothing leaves the machine and nothing is asked. A Unix socket address is not supported yet and is refused. For any other address `sync` first says which host will receive the text and how many tokens it is, and asks `Send ... ? [y/N]`. The tokens of these services are estimated as characters divided by four, and the notice says so. The cost is tokens over a million times `price_per_million_tokens`, in US dollars, shown with four decimals and labelled estimated; without that price the notice says `cost unknown: set price_per_million_tokens`. `sync --yes` confirms without asking; without a terminal and without `--yes` nothing is sent and the command fails saying so.
-
-The answer is recorded in `.basalt/consent.json` as the host and the model. A later `sync` to the same host and model prints one line and goes on; a new host or a changed model asks again. `query`, `eval` and `mcp` send only the question, and refuse a remote service that no `sync` has confirmed for this collection's host and model: they say `run sync first`. The address `http` is accepted only for this machine; anything else needs `https`. The API key is never written in `basalt.toml` or the index, and a missing variable is an error that names it.
-
-Passages go in batches of 64 texts. `watch` does not send to a remote service: it keeps only local collections up to date. A rate limit (429), a timeout (408), a server failure (5xx) or a dropped connection is retried after 1, 2, 4, 8 and 16 seconds, or the server's `Retry-After` when that is longer, up to 60 seconds; after five retries `sync` stops and the passages already embedded stay in the cache, so the next `sync` carries on. Other errors are not retried. An answer of another vector size than the index is refused before anything is written. Without `dimensions` the size is taken from the first answer and recorded in the index; changing the size makes the next `sync` embed every passage again. The `e5` prefixes are used only with the local model.
-
-`respect_gitignore` is `false` by default, so files that git ignores are indexed. Set it to `true` to leave them out as well. `alpha` at 0.5 is the even split of hybrid search; words get the rest. Words and meaning searches ignore it.
-
-`rerank = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"` adds a second pass: a cross-encoder reads the question with each of the best `rerank_candidates` results and orders them by its score, with the previous place kept. It reads the passage each result matched: with `[chunk] parent = true` that is the small passage, not the whole parent, and a text longer than the model takes is cut at its end. The model is about 471 MB and runs on this machine; `sync` or `query` says its size and downloads it on first use (`sync` fetches it before it indexes), and the MCP server never downloads it: without the file it answers without the second pass and says so in `notice`. `query --no-rerank` leaves the second pass out for one search. Each result then shows `rerank_score` and `previous_rank` in the JSON. It is off by default.
-
-An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basalt.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. A missing variable is an error that names it, before any text is sent.
-
-`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. With `provider = "onnx"`, `embed.model` must name `intfloat/multilingual-e5-small`, the only local model this version supports; any other name stops `sync` with a `config` error. With `openai` or `ollama` the name is passed to the service as it is written. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basalt.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
-
-`basalt-rag config` prints the settings the collection resolves to, as TOML text; `basalt-rag config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
-
-An environment replaces the `[source]` or `[store]` section (or both) of the file when you pass `--env NAME` to `sync`, `query`, `status`, `eval`, `config`, `mcp` or `watch`. Write it as `[env.NAME.source]` or `[env.NAME.store]`, with `type` set, because the whole section is replaced and nothing is merged. Each environment keeps its own index in `.basalt/env/NAME/`, so syncing one never changes another. An unknown name stops `sync`, `query`, `eval`, `config` and `mcp` with an error that lists the names that exist; `status` reports it as `broken` with the same list. `local` is reserved, and `init` does not take `--env`.
-
-Queries and syncs work from any subfolder: they use the nearest parent folder that has a `basalt.toml`.
+`basalt-rag config` prints the settings the collection resolves to, as TOML text; `basalt-rag config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings. `--env NAME` prints the settings of an environment (see [Configuration](config.md)).

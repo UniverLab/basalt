@@ -202,9 +202,10 @@ fn an_unknown_environment_is_an_error() {
 /// The toml block of the comparison section of the usage docs: the first one after its heading.
 #[cfg(test)]
 fn docs_block() -> String {
-    let text =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage.md"))
-            .expect("usage docs");
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/commands.md"),
+    )
+    .expect("usage docs");
     let section = text
         .split("### Comparing two environments")
         .nth(1)

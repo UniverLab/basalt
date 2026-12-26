@@ -50,7 +50,7 @@ pub const TEMPLATE: &str = "\
 # respect_gitignore = false        # true also leaves out the files that .gitignore lists
 # watch = true                     # false leaves this collection out of `watch` and `mcp`
 
-[parse]                          # commands that read other formats; see docs/usage.md
+[parse]                          # commands that read other formats; see docs/reference/config.md
 # timeout_seconds = 120            # limit of each command run, in seconds (1 or more)
 # ocr = [\"tesseract\", \"{input}\", \"stdout\"]  # PDF pages with no text; {page} when present
 # [parse.commands]                 # extension = [program, arguments...]; {input} is the file
@@ -88,6 +88,8 @@ pub const TEMPLATE: &str = "\
 # mode = \"hybrid\"                 # words, meaning or hybrid
 # alpha = 0.5                      # weight of meaning in hybrid search, from 0 to 1
 # top_k = 5                        # passages a query prints, unless --limit says otherwise
+# rerank = \"none\"                  # none, or a cross-encoder model that reads the best results again
+# rerank_candidates = 50           # how many results of the chosen mode the second pass reads, 5 to 200
 
 [eval]                           # no keys yet
 

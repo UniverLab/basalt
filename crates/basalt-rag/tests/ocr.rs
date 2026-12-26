@@ -332,8 +332,8 @@ fn confirmation_is_kept_per_folder_and_asked_again_when_the_commands_change() {
 
 #[test]
 fn every_parse_example_in_the_usage_docs_is_a_valid_config_section() {
-    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage.md");
-    let text = fs::read_to_string(docs).expect("read docs/usage.md");
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/config.md");
+    let text = fs::read_to_string(docs).expect("read docs/reference/config.md");
     let blocks: Vec<&str> = text
         .split("```toml\n")
         .skip(1)
