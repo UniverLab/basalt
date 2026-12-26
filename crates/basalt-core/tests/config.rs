@@ -34,6 +34,13 @@ fn template_loads_to_the_defaults() {
 }
 
 #[test]
+fn template_offers_a_page_script_for_ocr() {
+    assert!(TEMPLATE.contains(
+        "# ocr = [\"ocr-page\", \"{input}\", \"{page}\"]  # your own script, see the reference"
+    ));
+}
+
+#[test]
 fn an_empty_file_is_the_defaults() {
     let dir = write_config("");
     assert_eq!(config::load(dir.path()).expect("valid"), Config::default());

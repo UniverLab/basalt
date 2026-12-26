@@ -114,6 +114,18 @@ docx = ["pandoc", "{input}", "-t", "markdown"]
   The confirmation is kept in `~/.basalt/consent.toml`, outside the collection.
 - Each output is cached, so a command runs once per file and command.
 
+`{input}` is the PDF itself, and Tesseract cannot read a PDF, so an `ocr` command for scanned
+pages has to turn each page into an image first. This script does that with Poppler's
+`pdftoppm` and passes the page to Tesseract:
+
+```sh
+#!/bin/sh
+pdftoppm -r 200 -png -f "$2" -l "$2" "$1" | tesseract stdin stdout
+```
+
+Save it as `ocr-page` in a folder on your PATH and make it executable; it needs Poppler's
+`pdftoppm` and Tesseract installed.
+
 Tesseract reads images (scans saved as PNG or JPEG). Tesseract 5 writes to standard output when
 its output name is `stdout`, so the image types map straight to it:
 
@@ -237,7 +249,7 @@ respect_gitignore = false     # true also leaves out the files that .gitignore l
 
 [parse]                       # commands for other formats and scans; see Other formats and scanned PDFs above
 # timeout_seconds = 120        # limit of each command run, in seconds (1 or more)
-# ocr = ["tesseract", "{input}", "stdout"]   # PDF pages with no text; {page} when present
+# ocr = ["ocr-page", "{input}", "{page}"]  # your own script, see the reference
 # [parse.commands]             # extension = [program, arguments...]; {input} is the file
 
 [chunk]

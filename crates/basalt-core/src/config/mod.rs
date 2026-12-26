@@ -52,7 +52,7 @@ pub const TEMPLATE: &str = "\
 
 [parse]                          # commands that read other formats; see docs/reference/config.md
 # timeout_seconds = 120            # limit of each command run, in seconds (1 or more)
-# ocr = [\"tesseract\", \"{input}\", \"stdout\"]  # PDF pages with no text; {page} when present
+# ocr = [\"ocr-page\", \"{input}\", \"{page}\"]  # your own script, see the reference
 # [parse.commands]                 # extension = [program, arguments...]; {input} is the file
 # docx = [\"pandoc\", \"{input}\", \"-t\", \"markdown\"]
 
