@@ -418,7 +418,9 @@ work_tree() {
   [ -z "$WORK_TREE" ] || return 0
   local idx
   idx=$(mktemp)
-  cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || :
+  # -p keeps the time of the index: with a newer one, git takes a file rewritten with the
+  # same size in that same instant for unchanged.
+  cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || :
   GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1
   WORK_TREE=$(GIT_INDEX_FILE="$idx" git write-tree)
   rm -f "$idx"

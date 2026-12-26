@@ -346,6 +346,35 @@ fn bootstrap_exceptions_file_excuses_nothing() {
     assert!(!out.status.success(), "{}", stdout(&out));
 }
 
+/// The same size and the same time as when the index was written: only the index's own
+/// time tells git to read the file again.
+#[test]
+fn a_change_of_the_same_size_and_time_is_still_seen() {
+    let dir = repo(&[("Cargo.toml", "[lints.clippy]\nunwrap_used = \"deny\"\n")]);
+    let root = dir.path();
+    git(root, &["config", "core.trustctime", "false"]);
+    let instant = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let stamp = |name: &str| {
+        fs::File::options()
+            .write(true)
+            .open(root.join(name))
+            .expect("open")
+            .set_modified(instant)
+            .expect("set the time");
+    };
+    stamp("Cargo.toml");
+    git(root, &["add", "-A"]);
+    stamp(".git/index");
+    write(
+        root,
+        "Cargo.toml",
+        "[lints.clippy]\nunwrap_used = \"warn\"\n",
+    );
+    stamp("Cargo.toml");
+    let out = guards(root);
+    assert!(!out.status.success(), "{}", stdout(&out));
+}
+
 #[test]
 fn a_lowered_lint_level_fails() {
     let dir = repo(&[("Cargo.toml", "[lints.clippy]\nunwrap_used = \"deny\"\n")]);
