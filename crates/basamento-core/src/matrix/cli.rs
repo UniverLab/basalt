@@ -78,6 +78,11 @@ pub fn describe(plan: &Plan) -> String {
         plan.embed_sets,
         plan.tokens,
     );
+    for (name, size) in &plan.downloads {
+        text.push_str(&format!(
+            "  download on first use: {name} ({size} bytes, not yet on this machine)\n"
+        ));
+    }
     for combo in &plan.grid.invalid {
         text.push_str(&format!(
             "  invalid: {} ({})\n",

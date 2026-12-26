@@ -44,14 +44,14 @@ pub fn embedder(
         return Ok(Box::new(embed::remote::RemoteEmbedder::new(settings)?));
     }
     let home = embed::default_home()?;
-    let loaded = embed::load(
+    let loaded: Box<dyn Embedder> = embed::load_embed(
         &home,
         &root.join(config::CONFIG_FILE),
-        &embed.model,
+        embed,
         &HttpFetcher,
         progress,
     )?;
-    Ok(Box::new(loaded))
+    Ok(loaded)
 }
 
 /// Whether the default model's files are in the Basamento home, and how many bytes they take.

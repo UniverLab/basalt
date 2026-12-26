@@ -5,7 +5,7 @@
 //! known after the first sync.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use tokenizers::Tokenizer;
@@ -14,10 +14,9 @@ use crate::cache::{self, Cache, Lookup, VECTOR};
 use crate::chunk::{cut_for, Chars};
 use crate::config;
 use crate::consent;
-use crate::contract::{FileRecord, CHUNKING_KEY, MODEL_KEY};
-use crate::embed::fetch::{models_dir, TOKENIZER};
-use crate::embed::onnx::MAX_TOKENS;
-use crate::embed::{self, Kind, DIMENSIONS};
+use crate::contract::{FileRecord, CHUNKING_KEY, DIMENSIONS_KEY, MODEL_KEY};
+use crate::embed::fetch::models_dir;
+use crate::embed::{self, DIMENSIONS};
 use crate::error::{Error, Result};
 use crate::index::index_file;
 use crate::init::state_dir;
@@ -68,7 +67,7 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
     } else {
         None
     };
-    let model = config.embed.model.clone();
+    let model = embed::identity(&config.embed)?;
     let chunking = config::chunking_text(&config.chunk);
     let rebuild = match &store {
         Some(store) => {
@@ -86,7 +85,15 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
         None => HashMap::new(),
     };
     let remote = config.embed.provider != "onnx";
-    let dims = config.embed.dimensions.unwrap_or(DIMENSIONS);
+    let stored_dims = match &store {
+        Some(store) => store
+            .meta_get(DIMENSIONS_KEY)?
+            .and_then(|text| text.parse::<usize>().ok()),
+        None => None,
+    };
+    let dims = embed::known_dimensions(&config.embed)
+        .or(stored_dims)
+        .unwrap_or(DIMENSIONS);
     let in_index = match &store {
         Some(store) => store.cached_hashes(&model)?,
         None => HashSet::new(),
@@ -144,7 +151,7 @@ pub fn preview(root: &Path, env: Option<&str>) -> Result<Preview> {
         files_new: parsed - plan.parse_hits,
         passages_reused,
         passages_new: new_texts.len(),
-        tokens: tokens_of(&new_texts, remote)?,
+        tokens: tokens_of(&new_texts, remote, &model_tokens(&config.embed)?)?,
         remote,
         price_per_million: config.embed.price_per_million_tokens,
     })
@@ -178,30 +185,67 @@ fn has_cached_vector(
     })
 }
 
+/// The tokenizer file of the model `embed` names (when one is known) and its token limit.
+fn model_tokens(embed: &config::Embed) -> Result<ModelTokens> {
+    if let Some(own) = embed.local.get(&embed.model) {
+        let path = own.dir.join(embed::local::TOKENIZER_FILE);
+        return Ok(ModelTokens {
+            tokenizer: Some(path),
+            prefix: own.passage_prefix.clone(),
+            max_tokens: own.max_tokens,
+        });
+    }
+    let Some(entry) = embed::catalogue::find(&embed.model) else {
+        return Ok(ModelTokens {
+            tokenizer: None,
+            prefix: String::new(),
+            max_tokens: embed::DEFAULT_MAX_TOKENS,
+        });
+    };
+    let dir = models_dir(&embed::default_home()?);
+    Ok(ModelTokens {
+        tokenizer: Some(dir.join(entry.tokenizer.file)),
+        prefix: entry.passage_prefix.to_owned(),
+        max_tokens: entry.max_tokens,
+    })
+}
+
+/// What counting the tokens of a model needs.
+struct ModelTokens {
+    /// The tokenizer file, or `None` when no model is known.
+    tokenizer: Option<PathBuf>,
+    /// Text the model puts before each passage.
+    prefix: String,
+    /// Longest input in tokens.
+    max_tokens: usize,
+}
+
 /// Tokens of the texts as the model reads them, or the characters when no tokenizer is on disk.
 /// A remote service's count is an estimate from the characters.
-fn tokens_of(texts: &[&str], remote: bool) -> Result<Tokens> {
+fn tokens_of(texts: &[&str], remote: bool, model: &ModelTokens) -> Result<Tokens> {
     if remote {
         let chars: usize = texts.iter().map(|text| text.chars().count()).sum();
         return Ok(Tokens::Estimated(chars.div_ceil(4)));
     }
     let prefixed: Vec<String> = texts
         .iter()
-        .map(|text| embed::prefixed(Kind::Passage, text))
+        .map(|text| format!("{}{text}", model.prefix))
         .collect();
-    let path = models_dir(&embed::default_home()?).join(TOKENIZER.file);
-    if !path.is_file() {
-        let chars = prefixed.iter().map(|text| text.chars().count()).sum();
-        return Ok(Tokens::Unknown { chars });
-    }
-    let tokenizer = Tokenizer::from_file(&path)
+    let path = match &model.tokenizer {
+        Some(path) if path.is_file() => path,
+        _ => {
+            let chars = prefixed.iter().map(|text| text.chars().count()).sum();
+            return Ok(Tokens::Unknown { chars });
+        }
+    };
+    let tokenizer = Tokenizer::from_file(path)
         .map_err(|err| Error::Model(format!("cannot read the tokenizer: {err}")))?;
     let mut total = 0;
     for text in &prefixed {
         let encoding = tokenizer
             .encode(text.as_str(), true)
             .map_err(|err| Error::Model(format!("cannot tokenize a passage: {err}")))?;
-        total += encoding.get_ids().len().min(MAX_TOKENS);
+        total += encoding.get_ids().len().min(model.max_tokens);
     }
     Ok(Tokens::Counted(total))
 }

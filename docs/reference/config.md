@@ -56,10 +56,30 @@ Every key of `basamento.toml` with its default, and the settings that go with th
 |---|---|---|
 | `provider` | `"onnx"` | `onnx` (this machine), `openai` or `ollama` (the text may leave the machine) |
 | `model` | `"intfloat/multilingual-e5-small"` | The model that makes the meaning vectors |
+| `local` | none | Own models, under `[embed.local.<name>]` (see below); `model` may name one |
 | `base_url` | the provider's address | `openai` and `ollama` only |
 | `api_key_env` | none | The name of the variable that holds the key, never the key |
 | `dimensions` | none | `openai` only: the vector size; without it the first answer decides |
 | `price_per_million_tokens` | none | Optional: the cost in US dollars that `sync` estimates |
+
+#### Local models
+
+`model` names a model of the catalogue below, or an own model. The default is the first row, and it is downloaded on first use with its pinned SHA-256 checks, into the Basamento folder shared by every collection. Nothing is downloaded for an own model.
+
+| Model | Licence | Download | Dimensions | Token limit |
+|---|---|---|---|---|
+| intfloat/multilingual-e5-small (default) | MIT | about 487 MB | 384 | 512 |
+| intfloat/multilingual-e5-base | MIT | about 1.13 GB | 768 | 512 |
+| sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 | Apache-2.0 | about 480 MB | 384 | 128 |
+
+An own model is declared as a table per model, and `model` names it:
+
+- `[embed.local.<name>]` holds `dir`, the folder that holds `model.onnx`, `tokenizer.json` and any external data file the model names. A relative `dir` is taken from the folder of `basamento.toml`; symlinks are followed.
+- `pooling` is `mean` (the default) or `cls`.
+- `query_prefix` and `passage_prefix` are the texts put before each query and each passage; both default to empty.
+- `max_tokens` is the longest input in tokens, default 512. It sets the truncation and the limit of `[chunk] unit = "tokens"`.
+
+A missing file stops with a message that names it. The model's identity is a hash of every regular file in `dir` and of these settings, so changing any of them makes `query` refuse until `sync` runs again. A name in `[embed.local]` cannot be a catalogue id. Own models are used with `provider = "onnx"` only.
 
 ### `[store]`
 
@@ -334,7 +354,7 @@ Passages go in batches of 64 texts. `watch` does not send to a remote service: i
 
 An unknown key, a wrong type or a value that is not accepted stops the command before any work, and the error names the file, the key and the accepted values. The former flat keys (such as `max_passage_chars` at the top level) are refused. A secret is never written in `basamento.toml`: a key such as `api_key` or `url` is refused, and the file names the environment variable that holds it instead, with the key and `_env` (`api_key_env` in `[embed]`, such as `api_key_env = "LAB_KEY"`). The name must be letters, digits and `_`, not starting with a digit. A missing variable is an error that names it, before any text is sent.
 
-`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. With `provider = "onnx"`, `embed.model` must name `intfloat/multilingual-e5-small`, the only local model this version supports; any other name stops `sync` with a `config` error. With `openai` or `ollama` the name is passed to the service as it is written. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basamento.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
+`chunk.max_passage_chars` must be above 0, and `chunk.overlap_chars` must be smaller than it. `chunk.strategy` and `chunk.unit` must be one of the values listed; an unknown one stops with a `config` error that lists them. With `provider = "onnx"`, `embed.model` must name a catalogue model or an own model of `[embed.local]`; any other name stops `sync` with a `config` error. With `openai` or `ollama` the name is passed to the service as it is written. Otherwise `sync` stops with a `config` error that names the file. A `query` that checks for changes reads `basamento.toml` to find them, so a broken file stops it with the same `config` error unless `--no-sync` is given. `query` never syncs after `embed.model` changed: it answers from the index, and meaning and hybrid search compare the model with the index (see above).
 
 `basamento config` prints the settings the collection resolves to, as TOML text; `basamento config --json` prints the same settings as one JSON object. Reading the printed TOML back gives the same settings.
 

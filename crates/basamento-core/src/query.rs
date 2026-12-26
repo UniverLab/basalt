@@ -192,7 +192,7 @@ fn embed_query_cached(
     let key = cache::query_key(
         &sha256_hex(text.as_bytes()),
         &embed.provider,
-        &embed.model,
+        &crate::embed::identity(embed)?,
         dimensions,
     );
     if let Some(vector) = cached_question(root, &key, dimensions) {
@@ -226,7 +226,7 @@ pub fn verify_model(root: &Path) -> Result<()> {
 
 /// Like [`verify_model`], for the index in `state`, with the `[embed]` section `embed`.
 pub fn verify_model_in(embed: &config::Embed, store: &dyn Store) -> Result<()> {
-    let configured = embed.model.clone();
+    let configured = crate::embed::identity(embed)?;
     let stored = pipeline::stored_model(store)?;
     if stored.as_deref() == Some(configured.as_str()) {
         Ok(())

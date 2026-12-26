@@ -108,7 +108,7 @@ pub fn pending_in(root: &Path, env: Option<&str>) -> Result<usize> {
 /// files a query may sync; so a query leaves that to `sync`. An index that records no model
 /// has never committed a sync, so every file is pending and the limit already applies.
 fn model_is_current(store: &dyn Store, embed: &config::Embed) -> Result<bool> {
-    let configured = embed.model.clone();
+    let configured = crate::embed::identity(embed)?;
     let stored = pipeline::stored_model(store)?;
     Ok(stored.as_deref().is_none_or(|stored| stored == configured))
 }

@@ -258,6 +258,7 @@ fn a_missing_key_variable_is_named_in_the_error() {
     let embed = Embed {
         provider: "openai".to_owned(),
         model: "m".to_owned(),
+        local: Default::default(),
         api_key_env: Some(name.to_owned()),
         base_url: Some("https://api.example.com/v1".to_owned()),
         dimensions: None,
@@ -273,6 +274,7 @@ fn settings_for_reads_no_key_when_no_variable_is_named() {
     let embed = Embed {
         provider: "openai".to_owned(),
         model: "m".to_owned(),
+        local: Default::default(),
         api_key_env: None,
         base_url: None,
         dimensions: None,
@@ -289,6 +291,7 @@ fn a_remote_collection_without_a_confirmed_host_refuses_to_search() {
     let embed = Embed {
         provider: "ollama".to_owned(),
         model: "m".to_owned(),
+        local: Default::default(),
         api_key_env: None,
         base_url: Some("https://ollama.example.com".to_owned()),
         dimensions: Some(4),
@@ -309,6 +312,7 @@ fn a_local_service_needs_no_confirmation_to_search() {
     let embed = Embed {
         provider: "ollama".to_owned(),
         model: "m".to_owned(),
+        local: Default::default(),
         api_key_env: None,
         base_url: Some(base),
         dimensions: None,

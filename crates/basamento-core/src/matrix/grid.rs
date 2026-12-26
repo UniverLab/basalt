@@ -141,3 +141,38 @@ fn combinations(matrix: &BTreeMap<String, Vec<Value>>) -> Vec<Vec<Setting>> {
     }
     combos
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::CONFIG_FILE;
+    use std::fs;
+
+    fn embed_values(names: &[&str]) -> BTreeMap<String, Vec<Value>> {
+        let values = names
+            .iter()
+            .map(|name| Value::String((*name).to_owned()))
+            .collect();
+        BTreeMap::from([("embed.model".to_owned(), values)])
+    }
+
+    #[test]
+    fn an_own_model_and_a_catalogue_model_are_both_valid_combinations() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let folder = root.path().join("mine");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("model.onnx"), b"w").expect("model");
+        fs::write(folder.join("tokenizer.json"), b"t").expect("tokenizer");
+        let text = "[embed]\nprovider = \"onnx\"\nmodel = \"mine\"\n\n[embed.local.mine]\ndir = \"mine\"\n";
+        fs::write(root.path().join(CONFIG_FILE), text).expect("config");
+        let base = config::load(root.path()).expect("config loads");
+        let matrix = embed_values(&["mine", "intfloat/multilingual-e5-small"]);
+        let grid = expand(&root.path().join(CONFIG_FILE), &base, &matrix).expect("grid");
+        assert!(grid.invalid.is_empty(), "{:?}", grid.invalid);
+        assert_eq!(grid.valid.len(), 2);
+        assert!(grid
+            .valid
+            .iter()
+            .any(|combo| combo.config.embed.local.contains_key("mine")));
+    }
+}

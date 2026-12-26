@@ -5,6 +5,7 @@
 //! resolved settings.
 
 pub mod env;
+pub mod local;
 pub mod read;
 pub mod readers;
 pub mod remote;
@@ -296,8 +297,11 @@ impl Chunk {
 pub struct Embed {
     /// Embedding provider.
     pub provider: String,
-    /// Name of the embedding model; see [`crate::embed::MODEL_ID`].
+    /// Name of the embedding model: a catalogue id, or the name of an own model in `local`.
     pub model: String,
+    /// Own models declared under `[embed.local.<name>]`; `model` may name one of them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub local: BTreeMap<String, local::Local>,
     /// Name of the environment variable that holds the provider's API key. Only the name is
     /// written in the file; the key itself is read from the environment when it is needed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,6 +421,7 @@ impl Default for Config {
             embed: Embed {
                 provider: "onnx".to_owned(),
                 model: MODEL_ID.to_owned(),
+                local: BTreeMap::new(),
                 api_key_env: None,
                 base_url: None,
                 dimensions: None,

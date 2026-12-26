@@ -77,6 +77,22 @@ pub fn installed(home: &Path) -> bool {
     }
 }
 
+/// The archive a first use would download: its name and size, when the shared library is not in
+/// `home` yet. Nothing is downloaded outside Linux, where [`prepare`] does nothing.
+#[must_use]
+pub fn pending_download(home: Option<&Path>) -> Option<(&'static str, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let installed = home.is_some_and(|home| ort_dir(home).join(SO.file).is_file());
+        (!installed).then_some((ARCHIVE.name, ARCHIVE.bytes))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = home;
+        None
+    }
+}
+
 /// Makes sure ONNX Runtime is downloaded and loaded in this process.
 ///
 /// On Linux this fetches the library when it is missing and loads it once; elsewhere

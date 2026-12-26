@@ -311,7 +311,9 @@ fn problem(verdict: Verdict, message: impl Into<String>, fix: &str) -> Problem {
 }
 
 fn check_model_supported(config: &Config, report: &mut Report) {
-    if config.embed.model != DEFAULT_MODEL {
+    let known = crate::embed::catalogue::find(&config.embed.model).is_some()
+        || config.embed.local.contains_key(&config.embed.model);
+    if !known {
         report.problems.push(problem(
             Verdict::Broken,
             format!(
@@ -381,11 +383,11 @@ fn check_contents(
 
 fn check_index_model(config: &Config, index: &dyn Store, report: &mut Report) -> Result<()> {
     let stored = index.meta_get(MODEL_KEY)?;
+    let configured = crate::embed::identity(&config.embed)?;
     let message = match stored.as_deref() {
-        Some(model) if model == config.embed.model => return Ok(()),
+        Some(model) if model == configured => return Ok(()),
         Some(model) => format!(
-            "the index was made with model {model}, but basamento.toml asks for {}",
-            config.embed.model
+            "the index was made with model {model}, but basamento.toml asks for {configured}"
         ),
         None => "the index records no model yet".to_owned(),
     };

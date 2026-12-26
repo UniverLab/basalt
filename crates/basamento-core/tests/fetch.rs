@@ -259,10 +259,10 @@ fn remove_on_drop_deletes_the_file_it_guards() {
 fn only_the_default_model_is_loaded() {
     let dir = TempDir::new().expect("temp dir");
     let config_path = dir.path().join("basamento.toml");
-    match basamento_core::embed::load(
+    match basamento_core::embed::load_embed(
         dir.path(),
         &config_path,
-        "someone/other-model",
+        &embed_named("someone/other-model"),
         &OfflineFetcher,
         &mut |_| {},
     ) {
@@ -281,10 +281,10 @@ fn default_model_needs_onnx_runtime_first() {
     let dir = TempDir::new().expect("temp dir");
     let config_path = dir.path().join("basamento.toml");
     let mut seen = Vec::new();
-    match basamento_core::embed::load(
+    match basamento_core::embed::load_embed(
         dir.path(),
         &config_path,
-        basamento_core::embed::MODEL_ID,
+        &embed_named(basamento_core::embed::MODEL_ID),
         &OfflineFetcher,
         &mut |p| seen.push(p),
     ) {
@@ -298,4 +298,17 @@ fn default_model_needs_onnx_runtime_first() {
         Ok(_) => panic!("nothing can load without the files"),
     }
     assert!(!seen.is_empty());
+}
+
+/// The `[embed]` settings of an ONNX model called `model`, with nothing else set.
+fn embed_named(model: &str) -> basamento_core::config::Embed {
+    basamento_core::config::Embed {
+        provider: "onnx".to_owned(),
+        model: model.to_owned(),
+        local: Default::default(),
+        api_key_env: None,
+        base_url: None,
+        dimensions: None,
+        price_per_million_tokens: None,
+    }
 }

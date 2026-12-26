@@ -444,6 +444,7 @@ fn embed(path: &Path, table: &Table) -> Result<Embed> {
             "base_url",
             "dimensions",
             "price_per_million_tokens",
+            "local",
         ],
     )?;
     let defaults = Config::default().embed;
@@ -467,9 +468,14 @@ fn embed(path: &Path, table: &Table) -> Result<Embed> {
         return Err(fail(path, "[embed] dimensions must be at least 1"));
     }
     let price_per_million_tokens = price(path, table)?;
+    let local = match table.get("local") {
+        Some(value) => super::local::parse_all(path, value)?,
+        None => BTreeMap::new(),
+    };
     let embed = Embed {
         provider,
         model,
+        local,
         api_key_env,
         base_url,
         dimensions,
@@ -507,6 +513,9 @@ fn check_provider(path: &Path, embed: &Embed) -> Result<()> {
             return Err(fail(path, "[embed] dimensions applies to openai only"));
         }
         return Ok(());
+    }
+    if embed.provider != "onnx" && !embed.local.is_empty() {
+        return Err(fail(path, "[embed.local] applies to provider onnx only"));
     }
     if embed.provider == "ollama" && embed.dimensions.is_some() {
         return Err(fail(path, "[embed] dimensions applies to openai only"));
@@ -642,7 +651,7 @@ fn flag(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<b
     }
 }
 
-fn count(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<usize>> {
+pub(super) fn count(path: &Path, section: &str, table: &Table, key: &str) -> Result<Option<usize>> {
     match table.get(key) {
         None => Ok(None),
         Some(Value::Integer(n)) => usize::try_from(*n)

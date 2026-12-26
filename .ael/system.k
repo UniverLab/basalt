@@ -142,6 +142,30 @@ impl.Bind(ref.component("model")) {
     owns = [impl.glob("crates/basamento-core/src/embed/**")]
 }
 
+ael.Component("model-settings") {
+    parent = ref.component("basamento")
+    title = "Own model settings"
+    statement = "Reads the `[embed.local.<name>]` tables of basamento.toml: the folder, pooling, prefixes and token limit of an own model. Checks the names against the catalogue ids of embed::catalogue; never touches the command line or a store."
+    forbids = [
+        ael.Forbid(ref.component("cli")) {
+            reason = "The settings are read from the file; they never depend on the command line."
+        }
+        ael.Forbid(ref.component("store")) {
+            reason = "Model settings never touch the SQLite index."
+        }
+        ael.Forbid(ref.component("pgstore")) {
+            reason = "Model settings never touch the Postgres store."
+        }
+        ael.Forbid(ref.component("qdrant")) {
+            reason = "Model settings never touch the Qdrant store."
+        }
+    ]
+}
+
+impl.Bind(ref.component("model-settings")) {
+    owns = [impl.glob("crates/basamento-core/src/config/local.rs")]
+}
+
 impl.Bind(ref.component("contract")) {
     owns = [impl.glob("crates/basamento-core/src/contract*")]
 }

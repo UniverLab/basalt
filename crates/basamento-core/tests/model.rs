@@ -10,17 +10,26 @@
 )]
 
 use basamento_core::embed::fetch::HttpFetcher;
-use basamento_core::embed::{self, Embedder, DIMENSIONS, MODEL_ID};
+use basamento_core::embed::{self, DIMENSIONS, MODEL_ID};
 use tempfile::TempDir;
 
 #[test]
 #[ignore = "downloads the real model and ONNX Runtime"]
 fn the_real_model_embeds_passages_and_queries() {
     let home = TempDir::new().expect("temp home");
-    let mut embedder = embed::load(
+    let settings = basamento_core::config::Embed {
+        provider: "onnx".to_owned(),
+        model: MODEL_ID.to_owned(),
+        local: Default::default(),
+        api_key_env: None,
+        base_url: None,
+        dimensions: None,
+        price_per_million_tokens: None,
+    };
+    let mut embedder = embed::load_embed(
         home.path(),
         &home.path().join("basamento.toml"),
-        MODEL_ID,
+        &settings,
         &HttpFetcher,
         &mut |_| {},
     )

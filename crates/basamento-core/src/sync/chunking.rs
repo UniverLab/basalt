@@ -7,10 +7,6 @@ use crate::contract::{Chunker, Content, Cut, Entry, FileRecord, Measure, Strateg
 use crate::error::Result;
 use crate::index;
 
-/// Tokens the embedding model reads of one passage with its context; the context is shortened
-/// to fit this.
-const MODEL_TOKENS: usize = crate::embed::onnx::MAX_TOKENS;
-
 /// The passages and parents a sync makes from the changed files.
 #[derive(Debug, Default)]
 pub(crate) struct Chunked {
@@ -83,7 +79,7 @@ fn fitted_context(title: &str, part: &Passage, model: Option<&dyn Measure>) -> R
         let line = context::line(title, headings.get(skip..).unwrap_or_default());
         let Some(model) = model else { return Ok(line) };
         let with_passage = format!("{line}\n{}", part.text);
-        if model.size(&with_passage)? <= MODEL_TOKENS {
+        if model.size(&with_passage)? <= model.limit() {
             return Ok(line);
         }
     }
@@ -180,6 +176,10 @@ mod fit_tests {
         fn size(&self, text: &str) -> Result<usize> {
             Ok(text.chars().count())
         }
+
+        fn limit(&self) -> usize {
+            crate::embed::DEFAULT_MAX_TOKENS
+        }
     }
 
     fn part(path: &str, text: &str) -> Passage {
@@ -237,7 +237,7 @@ mod fit_tests {
 
     #[test]
     fn a_passage_that_cannot_fit_with_any_context_loses_all_of_it() {
-        let body = "x".repeat(super::MODEL_TOKENS);
+        let body = "x".repeat(crate::embed::DEFAULT_MAX_TOKENS);
         let context =
             fitted_context("Guide", &part("Guide > Setup", &body), Some(&Chars)).expect("fit");
         assert_eq!(context, "");

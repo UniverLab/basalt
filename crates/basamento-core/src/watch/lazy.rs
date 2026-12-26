@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config;
-use crate::embed::{Embedder, DIMENSIONS};
+use crate::embed::Embedder;
 use crate::error::{Error, Result};
 
 /// Loads the embedder of the collection at a folder for the given settings. Production uses
@@ -18,6 +18,7 @@ pub type Loader = fn(&Path, &config::Embed) -> Result<Box<dyn Embedder>>;
 pub struct Lazy {
     root: PathBuf,
     embed: config::Embed,
+    identity: String,
     loader: Loader,
     loaded: RefCell<Option<Box<dyn Embedder>>>,
     last_used: Cell<Option<Instant>>,
@@ -30,6 +31,8 @@ impl Lazy {
         Self {
             root: root.to_path_buf(),
             embed: embed.clone(),
+            // An own model's identity hashes its folder; an unreadable folder fails at load.
+            identity: crate::embed::identity(embed).unwrap_or_else(|_| embed.model.clone()),
             loader,
             loaded: RefCell::new(None),
             last_used: Cell::new(None),
@@ -56,6 +59,22 @@ impl Lazy {
         }
     }
 
+    /// A property of the local model without loading it when it can be known: from the model in
+    /// memory, or from the catalogue entry of a catalogue model. Only an own model is loaded.
+    fn known_onnx<T>(
+        &self,
+        from_model: impl FnOnce(&dyn Embedder) -> T,
+        from_entry: impl FnOnce(&crate::embed::catalogue::Entry) -> T,
+    ) -> Option<T> {
+        if let Some(model) = self.loaded.borrow().as_deref() {
+            return Some(from_model(model));
+        }
+        if let Some(entry) = crate::embed::catalogue::find(&self.embed.model) {
+            return Some(from_entry(entry));
+        }
+        self.with_model(|model| Ok(from_model(model))).ok()
+    }
+
     /// Runs `use_it` with the model, loading it first if it is not in memory.
     fn with_model<T>(&self, use_it: impl FnOnce(&mut dyn Embedder) -> Result<T>) -> Result<T> {
         let mut slot = self.loaded.borrow_mut();
@@ -72,15 +91,26 @@ impl Lazy {
 
 impl Embedder for Lazy {
     fn model_id(&self) -> &str {
-        &self.embed.model
+        &self.identity
     }
 
     fn dimensions(&self) -> usize {
-        // A remote service without a configured size tells it in its first answer.
+        // A remote service without a configured size tells it in its first answer. A local
+        // model is loaded to ask: its size is the model's own, not a constant.
         if self.embed.provider == "onnx" {
-            DIMENSIONS
+            self.known_onnx(|model| model.dimensions(), |entry| entry.dimensions)
+                .unwrap_or(0)
         } else {
             self.embed.dimensions.unwrap_or(0)
+        }
+    }
+
+    fn max_tokens(&self) -> usize {
+        if self.embed.provider == "onnx" {
+            self.known_onnx(|model| model.max_tokens(), |entry| entry.max_tokens)
+                .unwrap_or(crate::embed::DEFAULT_MAX_TOKENS)
+        } else {
+            crate::embed::DEFAULT_MAX_TOKENS
         }
     }
 
@@ -118,6 +148,7 @@ mod tests {
         config::Embed {
             provider: "local".to_owned(),
             model: "test-model".to_owned(),
+            local: Default::default(),
             api_key_env: None,
             base_url: None,
             dimensions: None,
@@ -158,6 +189,7 @@ mod tests {
         assert!(lazy.matches(&embed));
         let other = config::Embed {
             model: "other".to_owned(),
+            local: Default::default(),
             ..settings()
         };
         assert!(!lazy.matches(&other));

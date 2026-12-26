@@ -20,7 +20,7 @@ use crate::commands_consent;
 use crate::config::{self, chunking_text, Config, Embed, Retrieve, CONFIG_FILE};
 use crate::consent::{self, Estimate};
 use crate::contract::{Mode, Store};
-use crate::embed::{remote, Embedder};
+use crate::embed::{self, remote, Embedder};
 use crate::error::{Error, Result};
 use crate::eval::{self, Question};
 use crate::filter::{self, Filter};
@@ -55,6 +55,8 @@ pub struct Plan {
     pub tokens: usize,
     /// Questions every combination is scored on.
     pub questions: Vec<Question>,
+    /// Catalogue files the matrix downloads on first use, as name and size in bytes.
+    pub downloads: Vec<(String, u64)>,
     /// Hash of the settings, the questions and the documents: the name of the matrix folder.
     pub hash: String,
 }
@@ -157,6 +159,13 @@ pub fn plan(
             .iter()
             .map(|file| format!("{}={}", file.path, file.sha256)),
     );
+    let home = embed::default_home().ok();
+    let mut downloads = BTreeMap::new();
+    for combo in &grid.valid {
+        for (name, size) in embed::pending_downloads(home.as_deref(), &combo.config.embed) {
+            downloads.insert(name.to_owned(), size);
+        }
+    }
     let chunk_sets = distinct(grid.valid.iter().map(|c| chunking_text(&c.config.chunk)));
     let embed_sets = distinct(grid.valid.iter().map(|c| format!("{:?}", c.config.embed)));
     // Every chunking is embedded once per embedding setting, so both multiply the estimate.
@@ -168,6 +177,7 @@ pub fn plan(
             .saturating_mul(chunk_sets.max(1))
             .saturating_mul(embed_sets.max(1)),
         questions,
+        downloads: downloads.into_iter().collect(),
         hash: sha256_hex(hashing.join("\n").as_bytes()),
         grid,
     })

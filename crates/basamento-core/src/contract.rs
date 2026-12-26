@@ -98,6 +98,10 @@ pub trait Parser {
 pub trait Measure {
     /// The size of `text`, in the unit.
     fn size(&self, text: &str) -> Result<usize>;
+    /// The longest size a passage with its context may take; unbounded unless the unit has a limit.
+    fn limit(&self) -> usize {
+        usize::MAX
+    }
 }
 
 /// How documents are cut. Values come from `[chunk] strategy`.
