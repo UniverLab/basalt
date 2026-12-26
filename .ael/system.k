@@ -11,7 +11,7 @@ import ael.ref
 #
 # External-crate boundaries (rusqlite, reqwest) are not visible to ael, so
 # scripts/gates.sh `architecture` checks them over the `use` lines and paths in crates/basalt-rag-core/src/.
-# docs/contributing/gates.md states the rule.
+# contributing/gates.md states the rule.
 
 ael.Component("basalt") {
     title = "Basalt library"

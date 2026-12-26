@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-const EXCEPTIONS: &str = "docs/contributing/gate-exceptions.md";
+const EXCEPTIONS: &str = "contributing/gate-exceptions.md";
 const GATE_SCRIPT: &str = "scripts/gates.sh";
 
 /// A repository whose base commit holds the gate script, the exceptions file and `files`.

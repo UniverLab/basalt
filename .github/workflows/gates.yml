@@ -35,7 +35,7 @@ jobs:
       KANI_VERSION: "0.68.0"
       AEL_VERSION: "0.2.0"
       LLVM_COV_VERSION: "0.8.7"
-      # A pull request runs the proofs whatever changed (docs/contributing/gates.md).
+      # A pull request runs the proofs whatever changed (contributing/gates.md).
       GATES_PROOFS: "always"
     steps:
       - uses: actions/checkout@v4

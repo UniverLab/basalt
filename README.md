@@ -84,7 +84,7 @@ Basalt has two crates: `basalt-rag-core`, the library that holds all the behavio
 
 ## Contributing
 
-Every change is judged by `scripts/gates.sh` (lints, coverage, proofs, architecture, guards). See [docs/contributing/gates.md](docs/contributing/gates.md) for what each check protects and how to run it alone.
+Every change is judged by `scripts/gates.sh` (lints, coverage, proofs, architecture, guards). See [contributing/gates.md](contributing/gates.md) for what each check protects and how to run it alone.
 
 ## License
 

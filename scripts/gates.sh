@@ -9,7 +9,7 @@
 #                                     yes or no, with the reason; runs nothing else
 #
 # A missing tool fails its check and prints the install command with the pinned
-# version. docs/contributing/gates.md explains each check and the exception rules.
+# version. contributing/gates.md explains each check and the exception rules.
 set -u
 
 cd "$(dirname "$0")/.." || exit 70
@@ -20,7 +20,7 @@ AEL_VERSION=0.2.0
 LLVM_COV_VERSION=0.8.7
 COVERAGE_MIN=85
 
-EXCEPTIONS=docs/contributing/gate-exceptions.md
+EXCEPTIONS=contributing/gate-exceptions.md
 FAILED=()
 
 say() { printf '%s\n' "$*"; }
@@ -144,7 +144,7 @@ changed_since() {
 }
 
 # proof_file <path>: whether a change to <path> makes the proofs run. A proof that depends on
-# another file adds that file here (docs/contributing/gates.md).
+# another file adds that file here (contributing/gates.md).
 proof_file() {
   case "$1" in
     src/plan.rs | src/chunk.rs | Cargo.toml | Cargo.lock | scripts/gates.sh | build.rs | rust-toolchain | rust-toolchain.toml) return 0 ;;

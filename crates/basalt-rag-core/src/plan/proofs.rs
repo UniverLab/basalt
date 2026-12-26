@@ -1,7 +1,7 @@
 //! Kani proofs of `plan`, for every run of one to four blocks within the bounds: block
 //! sizes and limits up to 2^20 characters, every block at least one character and no
 //! longer than the limit (a longer block is cut before the decision is taken).
-//! `scripts/gates.sh proofs` runs them; `docs/contributing/gates.md` states the bounds.
+//! `scripts/gates.sh proofs` runs them; `contributing/gates.md` states the bounds.
 //!
 //! Loops run over the constant run length `N`, with the symbolic span bounds checked
 //! inside them, so the unwinding stays small.

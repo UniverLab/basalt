@@ -1,5 +1,5 @@
 //! Registers the `sqlite-vec` extension with SQLite. The one `unsafe` block of the
-//! crate lives here, alone, so the exception in `docs/contributing/gate-exceptions.md`
+//! crate lives here, alone, so the exception in `contributing/gate-exceptions.md`
 //! covers this module and nothing else. It names SQLite's symbol itself, so the
 //! database crate stays out of this module.
 
