@@ -24,6 +24,8 @@ flate2 = "1"
 tar = "0.4"
 dirs = "6"
 lopdf = { version = "0.45", default-features = false }
+# Spaces from glyph positions: the text of a page is read with it, lopdf is the fallback.
+pdf-extract = "0.12.1"
 # Qdrant store: the server address is checked as a URL (the check stays built in: config parsing reads it).
 url = "2.5"
 # YAML block at the top of Markdown files: the fields a `query --where` filters by.

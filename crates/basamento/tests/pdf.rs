@@ -46,6 +46,12 @@ fn collection() -> TempDir {
 /// A PDF with one page per slice of lines, each line set in Helvetica 12 point.
 #[cfg(test)]
 fn pdf(pages: &[&[&str]]) -> Vec<u8> {
+    pdf_of_operations(pages.iter().map(|lines| page_operations(lines)).collect())
+}
+
+/// A PDF with one page per list of content-stream operations.
+#[cfg(test)]
+fn pdf_of_operations(pages: Vec<Vec<Operation>>) -> Vec<u8> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
     let font = doc.add_object(dictionary! {
@@ -53,10 +59,9 @@ fn pdf(pages: &[&[&str]]) -> Vec<u8> {
     });
     let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
     let mut kids = Vec::new();
-    for lines in pages {
-        let content = Content {
-            operations: page_operations(lines),
-        };
+    let count = pages.len() as i64;
+    for operations in pages {
+        let content = Content { operations };
         let bytes = content.encode().expect("content stream");
         // Compressed like real files, so the reader's Flate decoding is exercised too.
         let mut stream = Stream::new(dictionary! {}, bytes);
@@ -73,7 +78,7 @@ fn pdf(pages: &[&[&str]]) -> Vec<u8> {
     }
     doc.set_object(
         pages_id,
-        dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => pages.len() as i64 },
+        dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count },
     );
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog);
@@ -177,6 +182,34 @@ fn a_pdf_hit_cites_its_page_and_has_no_lines_in_json() {
     assert_eq!(result["page_end"], 2);
     assert!(result["start_line"].is_null(), "{result}");
     assert!(result["end_line"].is_null(), "{result}");
+}
+
+#[test]
+fn words_split_only_by_position_are_separate() {
+    // Two words on one line, at different x positions, with no space character between them.
+    let line = |x: i64, word: &str| {
+        vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+            Operation::new("Td", vec![x.into(), 700.into()]),
+            Operation::new("Tj", vec![Object::string_literal(word)]),
+            Operation::new("ET", vec![]),
+        ]
+    };
+    let mut operations = line(72, "Alpha");
+    operations.extend(line(150, "Beta"));
+    let dir = collection();
+    write(dir.path(), "gap.pdf", &pdf_of_operations(vec![operations]));
+    sync(dir.path(), &runner());
+    let alpha = words(dir.path(), "Alpha");
+    let beta = words(dir.path(), "Beta");
+    assert_eq!(alpha.len(), 1);
+    assert_eq!(beta.len(), 1);
+    assert!(
+        alpha[0].entry.passage.text.contains("Alpha Beta"),
+        "{}",
+        alpha[0].entry.passage.text
+    );
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! `pdf`: the text of PDF files, page by page. Parsing runs in a child process (see
 //! [`child`]) so that a file which crashes or hangs the parser cannot stop a sync.
 //! Text that is not in a text layer is not read: a scanned PDF needs OCR, which Basamento
-//! does not do.
+//! does not do. The text of each page is read with `pdf-extract`, which places spaces from
+//! glyph positions; `lopdf` loads the file and is the fallback (see [`extract`]).
 
 pub mod child;
 pub mod clean;
+pub mod extract;
 
 use serde::{Deserialize, Serialize};
 
@@ -33,11 +35,13 @@ pub fn pages_of(bytes: &[u8]) -> Result<PdfText, String> {
         return Ok(PdfText::Encrypted);
     }
     // A page whose text cannot be decoded counts as blank; the other pages still index.
-    let pages: Vec<String> = doc
+    let lopdf_pages: Vec<String> = doc
         .get_pages()
         .keys()
         .map(|number| doc.extract_text(&[*number]).unwrap_or_default())
         .collect();
     // Every page is given, blank ones too: OCR needs to know which pages to read.
+    let expected = lopdf_pages.len();
+    let pages = extract::choose_pages(bytes, expected, extract::positioned_pages, lopdf_pages);
     Ok(PdfText::Pages(pages))
 }
